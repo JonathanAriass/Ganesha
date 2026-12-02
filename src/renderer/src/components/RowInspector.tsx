@@ -133,7 +133,7 @@ export default function RowInspector({
     // SQL binds the raw string (the server coerces); Mongo needs a typed value for $set.
     const stored = isMongo ? coerceMongoEditValue(value as string | null, original) : value
     store().setCellEdit(tabId, key, stored)
-    if (!requireCommit) void store().commitEdits(tabId) // fast-commit: write immediately
+    if (!requireCommit) void store().commitEdits(tabId, { auto: true }) // fast-commit: write immediately
   }
 
   /** A leaf edit from the JSON tree: rebuild the WHOLE field value with the leaf changed and stage
@@ -156,7 +156,7 @@ export default function RowInspector({
       return
     }
     store().setCellEdit(tabId, f.key, stored)
-    if (!requireCommit) void store().commitEdits(tabId)
+    if (!requireCommit) void store().commitEdits(tabId, { auto: true })
   }
 
   return (

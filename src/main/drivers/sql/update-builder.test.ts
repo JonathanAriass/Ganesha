@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildUpdate } from './update-builder'
+import { buildUpdate, buildInsert, buildDelete } from './update-builder'
 
 const T = { schema: 'public', name: 'users' }
 
@@ -40,5 +40,42 @@ describe('buildUpdate (mysql)', () => {
   })
   it('throws when there are no key columns', () => {
     expect(() => buildUpdate('mysql', T, { key: {}, set: { v: 1 } })).toThrow(/no key/i)
+  })
+})
+
+describe('buildInsert', () => {
+  it('names only the given columns (postgres)', () => {
+    const r = buildInsert('postgres', T, { name: 'Ann', note: null })
+    expect(r.sql).toBe('INSERT INTO "public"."users" ("name", "note") VALUES ($1, $2)')
+    expect(r.params).toEqual(['Ann', null])
+  })
+  it('uses ? placeholders and backticks (mysql)', () => {
+    const r = buildInsert('mysql', { schema: 'app', name: 'users' }, { name: 'Ann' })
+    expect(r.sql).toBe('INSERT INTO `app`.`users` (`name`) VALUES (?)')
+    expect(r.params).toEqual(['Ann'])
+  })
+  it('inserts an all-defaults row when no column is given', () => {
+    expect(buildInsert('postgres', T, {}).sql).toBe('INSERT INTO "public"."users" DEFAULT VALUES')
+    expect(buildInsert('mysql', { schema: null, name: 't' }, {}).sql).toBe('INSERT INTO `t` () VALUES ()')
+  })
+  it('sends an object value as JSON text on mysql, untouched on postgres', () => {
+    expect(buildInsert('mysql', T, { meta: { a: 1 } }).params).toEqual(['{"a":1}'])
+    expect(buildInsert('postgres', T, { meta: { a: 1 } }).params).toEqual([{ a: 1 }])
+  })
+})
+
+describe('buildDelete', () => {
+  it('matches the row by its key', () => {
+    const r = buildDelete('postgres', T, { a: 1, b: 'x' })
+    expect(r.sql).toBe('DELETE FROM "public"."users" WHERE "a" = $1 AND "b" = $2')
+    expect(r.params).toEqual([1, 'x'])
+  })
+  it('uses IS NULL for a null key value (mysql)', () => {
+    const r = buildDelete('mysql', { schema: null, name: 't' }, { id: 7, k: null })
+    expect(r.sql).toBe('DELETE FROM `t` WHERE `id` = ? AND `k` IS NULL')
+    expect(r.params).toEqual([7])
+  })
+  it('refuses to build a DELETE without a key', () => {
+    expect(() => buildDelete('postgres', T, {})).toThrow(/no key/i)
   })
 })

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAppStore, type QueryTabData } from '../state/store'
 import { filterKey, buildColumnFilters, type FilterQuery } from '@shared/query'
 import { unwrap } from '../lib/result'
@@ -9,7 +9,11 @@ import DocumentView from './DocumentView'
 import { toCsv, toJsonText, toJsonObjects, download } from '../lib/export'
 import { dateColumnKind, type SqlDialect } from '../lib/date-format'
 import { mod } from '../lib/platform'
+import { Icon } from './icons'
 import { truncationLabel, affectedRowsLabel } from '../lib/result-label'
+import { duplicateValues, pendingChangeCount } from '../lib/edit-staging'
+
+const NO_PICK: ReadonlySet<string> = new Set()
 
 interface Props {
   tab: QueryTabData
@@ -32,7 +36,18 @@ export default function ResultsPanel({ tab }: Props): JSX.Element {
   const { data: connections = [] } = useConnections()
   const connection = connections.find((c) => c.id === tab.connectionId)
   const openTableInfoTab = useAppStore((s) => s.openTableInfoTab)
-  const pendingEdits = Object.keys(tab.edits).length
+  const pendingEdits = pendingChangeCount(tab.edits, tab.newRows, tab.deletedRows)
+  const rowChanges = tab.newRows.length + tab.deletedRows.length
+  // Rows picked in the grid's gutter (`r<original index>` / `n<new row id>`), to delete or
+  // duplicate. Held with the result it belongs to, so a new run drops it without an effect.
+  const [picked, setPicked] = useState<{ key: string | null; ids: ReadonlySet<string> }>({ key: null, ids: NO_PICK })
+  // Ids of rows that no longer exist (a removed new row) fall out here.
+  const selection = useMemo(() => {
+    if (picked.key !== tab.resultQueryId) return NO_PICK
+    const live = [...picked.ids].filter((id) => id[0] === 'r' || tab.newRows.some((r) => `n${r.id}` === id))
+    return live.length === picked.ids.size ? picked.ids : new Set(live)
+  }, [picked, tab.resultQueryId, tab.newRows])
+  const select = useCallback((ids: Set<string>) => setPicked({ key: tab.resultQueryId, ids }), [tab.resultQueryId])
 
   // Scroll load-more: page the ACTIVE view — the filtered matches when a filter is on, else the raw
   // result. Reads LIVE tab state (getState) so the callback identity is stable and a stale closure
@@ -144,6 +159,44 @@ export default function ResultsPanel({ tab }: Props): JSX.Element {
         : null
   const columnKinds = dialect ? result.columns.map((c) => dateColumnKind(c.dataType, dialect)) : null
 
+  // ── Row changes: add, duplicate, delete — all staged until the commit ──
+  const editable = connection && !connection.readOnly ? result.editable : null
+  const pickedRows = [...selection].filter((id) => id[0] === 'r').map((id) => Number(id.slice(1)))
+  const pickedNew = [...selection].filter((id) => id[0] === 'n').map((id) => Number(id.slice(1)))
+  // Every picked row is already marked for deletion → the same action takes the mark back.
+  const restores = pickedNew.length === 0 && pickedRows.length > 0 && pickedRows.every((i) => tab.deletedRows.includes(i))
+  // A filtered match can sit past the loaded rows; read it from the filter view then.
+  const rowAt = (i: number): unknown[] | undefined => {
+    const k = fv ? fv.indices.indexOf(i) : -1
+    return k >= 0 ? fv!.rows[k] : result.rows[i]
+  }
+  function addRow(): void {
+    const ids = useAppStore.getState().addNewRows(tab.id, [{}])
+    select(new Set(ids.map((id) => `n${id}`)))
+  }
+  function duplicateSelected(): void {
+    if (!editable || selection.size === 0) return
+    const values: Record<string, unknown>[] = []
+    for (const i of pickedRows.sort((a, b) => a - b)) {
+      const row = rowAt(i)
+      if (row) values.push(duplicateValues(row, result.documents?.[i], editable))
+    }
+    for (const r of tab.newRows) if (pickedNew.includes(r.id)) values.push(r.values)
+    if (values.length === 0) return
+    const ids = useAppStore.getState().addNewRows(tab.id, values)
+    select(new Set(ids.map((id) => `n${id}`)))
+  }
+  function deleteSelected(): void {
+    if (selection.size === 0) return
+    const st = useAppStore.getState()
+    if (restores) {
+      st.setRowsDeleted(tab.id, pickedRows, false)
+      return
+    }
+    st.setRowsDeleted(tab.id, pickedRows, true)
+    st.removeNewRows(tab.id, pickedNew) // a new row was never written: it just goes
+  }
+
   // Export what the grid shows: the loaded matches when filtering, else the loaded rows.
   function exportRows(): unknown[][] {
     return shownRows
@@ -165,102 +218,155 @@ export default function ResultsPanel({ tab }: Props): JSX.Element {
 
   return (
     <div className="results" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      {/* One row: the view switch, the filter (search field with its match options inside,
+          then per-column filters), and at the far end what the result is and how to take
+          it out. Wraps when the pane is narrow. */}
       <div className="results-toolbar">
         {hasDocuments && (
-          <div className="seg">
-            <button
-              className={`seg-btn${view === 'table' ? ' active' : ''}`}
-              onClick={() => setUserView('table')}
-            >
+          <div className="seg" role="group" aria-label="Result view">
+            <button className={`seg-btn${view === 'table' ? ' active' : ''}`} aria-pressed={view === 'table'} onClick={() => setUserView('table')}>
               Table
             </button>
-            <button
-              className={`seg-btn${view === 'documents' ? ' active' : ''}`}
-              onClick={() => setUserView('documents')}
-            >
+            <button className={`seg-btn${view === 'documents' ? ' active' : ''}`} aria-pressed={view === 'documents'} onClick={() => setUserView('documents')}>
               Documents
             </button>
           </div>
         )}
         {view === 'table' && (
           <>
-            <input
-              className="filter-input"
-              placeholder="Filter all rows…"
-              value={filter}
-              title={'Space = AND · OR · -term negates · "quoted phrase"'}
-              onChange={(e) => useAppStore.getState().setFilter(tab.id, e.target.value)}
-            />
-            <div className="filter-toggles">
-              <button
-                className={`ft-toggle${mode.caseSensitive ? ' active' : ''}`}
-                title="Match case" aria-pressed={mode.caseSensitive}
-                onClick={() => useAppStore.getState().setFilterMode(tab.id, { caseSensitive: !mode.caseSensitive })}
-              >
-                Aa
-              </button>
-              <button
-                className={`ft-toggle${mode.wholeWord ? ' active' : ''}`}
-                title="Whole word" aria-pressed={mode.wholeWord}
-                onClick={() => useAppStore.getState().setFilterMode(tab.id, { wholeWord: !mode.wholeWord, regex: false })}
-              >
-                \b
-              </button>
-              <button
-                className={`ft-toggle${mode.regex ? ' active' : ''}`}
-                title="Regular expression" aria-pressed={mode.regex}
-                onClick={() => useAppStore.getState().setFilterMode(tab.id, { regex: !mode.regex, wholeWord: false })}
-              >
-                .*
-              </button>
-              <button
-                className={`ft-toggle${showFilterRow || columns.length > 0 ? ' active' : ''}`}
-                title="Per-column filters (filter row)" aria-pressed={showFilterRow}
-                onClick={() => setShowFilterRow((v) => !v)}
-              >
-                ▤
-              </button>
+            <div className={`rt-search${fv?.invalid ? ' invalid' : ''}`}>
+              <Icon name="search" size={14} />
+              <input
+                className="rt-search-input"
+                placeholder="Filter rows"
+                aria-label="Filter rows"
+                value={filter}
+                title={'Space = AND · OR · -term negates · "quoted phrase"'}
+                onChange={(e) => useAppStore.getState().setFilter(tab.id, e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && filter !== '') { e.stopPropagation(); useAppStore.getState().setFilter(tab.id, '') }
+                }}
+              />
+              {filtering && (
+                <span className={`filter-count${fv?.invalid ? ' err' : ''}`} role="status">
+                  {!fv ? '…' : fv.invalid ? 'Invalid regex' : `${fv.total.toLocaleString('en-US')} ${fv.total === 1 ? 'match' : 'matches'}`}
+                </span>
+              )}
+              {filter !== '' && (
+                <button className="rt-clear" aria-label="Clear filter" title="Clear filter (Esc)" onClick={() => useAppStore.getState().setFilter(tab.id, '')}>
+                  <Icon name="close" size={12} />
+                </button>
+              )}
+              <div className="rt-modes" role="group" aria-label="Match options">
+                <button
+                  className="rt-mode" title="Match case" aria-label="Match case" aria-pressed={mode.caseSensitive}
+                  onClick={() => useAppStore.getState().setFilterMode(tab.id, { caseSensitive: !mode.caseSensitive })}
+                >
+                  Aa
+                </button>
+                <button
+                  className="rt-mode rt-mode-word" title="Whole word" aria-label="Whole word" aria-pressed={mode.wholeWord}
+                  onClick={() => useAppStore.getState().setFilterMode(tab.id, { wholeWord: !mode.wholeWord, regex: false })}
+                >
+                  ab
+                </button>
+                <button
+                  className="rt-mode" title="Regular expression" aria-label="Regular expression" aria-pressed={mode.regex}
+                  onClick={() => useAppStore.getState().setFilterMode(tab.id, { regex: !mode.regex, wholeWord: false })}
+                >
+                  .*
+                </button>
+              </div>
             </div>
-            {filtering && (
-              <span className={`filter-count${fv?.invalid ? ' err' : ''}`}>
-                {!fv ? '…' : fv.invalid ? 'invalid regex' : `${fv.total} match${fv.total === 1 ? '' : 'es'}`}
-              </span>
+            <button
+              className="rt-btn"
+              title="Filter each column on its own, in a row under the headers"
+              aria-pressed={showFilterRow}
+              onClick={() => setShowFilterRow((v) => !v)}
+            >
+              <Icon name="filter" size={13} />
+              Columns
+              {columns.length > 0 && <span className="rt-badge">{columns.length}</span>}
+            </button>
+            {active && (
+              <button
+                className="rt-btn"
+                onClick={() => {
+                  const st = useAppStore.getState()
+                  st.setFilter(tab.id, '')
+                  Object.keys(columnFilters).forEach((col) => st.setColumnFilter(tab.id, Number(col), ''))
+                }}
+              >
+                Clear all
+              </button>
             )}
           </>
         )}
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+        {view === 'table' && editable && (
+          <div className="rt-rows" role="group" aria-label="Rows">
+            <button className="rt-btn" title="Add an empty row — written when you commit" onClick={addRow}>
+              <Icon name="plus" size={13} />
+              Row
+            </button>
+            <button
+              className="rt-btn"
+              title={`Duplicate the selected rows as new rows (${mod}D)`}
+              aria-label="Duplicate selected rows"
+              disabled={selection.size === 0}
+              onClick={duplicateSelected}
+            >
+              <Icon name="copy" size={13} />
+            </button>
+            <button
+              className="rt-btn rt-btn-danger"
+              title={restores ? 'Keep the selected rows after all' : 'Delete the selected rows — removed when you commit (⌫)'}
+              aria-label={restores ? 'Restore selected rows' : 'Delete selected rows'}
+              disabled={selection.size === 0}
+              onClick={deleteSelected}
+            >
+              <Icon name={restores ? 'refresh' : 'trash'} size={13} />
+              {restores && 'Restore'}
+              {selection.size > 1 && <span className="rt-badge">{selection.size}</span>}
+            </button>
+          </div>
+        )}
+        <div className="rt-end">
+          {result.truncated && <span className="chip-warn">{truncationLabel(result)}</span>}
           {result.editable && (
             <button
-              className="btn"
+              className="rt-btn"
               title="Table info — columns, indexes, foreign keys"
               onClick={() => openTableInfoTab(tab.connectionId, result.editable!.table)}
             >
-              ⓘ Info
+              <Icon name="info" size={13} />
+              Info
             </button>
           )}
-          {result.truncated && <span className="chip-warn">{truncationLabel(result)}</span>}
-          <button
-            className="btn"
-            title={filtering ? 'Exports the filtered rows' : 'Exports all rows'}
-            onClick={() => download('result.csv', toCsv(result.columns, exportRows()), 'text/csv')}
-          >
-            CSV
-          </button>
-          <button
-            className="btn"
-            title={filtering ? 'Exports the filtered rows' : 'Exports all rows'}
-            onClick={() =>
-              download(
-                'result.json',
-                // Filtered exports use the flat row shape — the filter operates on the
-                // table projection, so a documents export couldn't honor it.
-                filtering ? toJsonObjects(result.columns, exportRows()) : toJsonText(result),
-                'application/json'
-              )
-            }
-          >
-            JSON
-          </button>
+          <div className="rt-export" role="group" aria-label="Export">
+            <Icon name="export" size={13} />
+            <button
+              className="rt-btn"
+              title={filtering ? 'Export the filtered rows as CSV' : 'Export all rows as CSV'}
+              onClick={() => download('result.csv', toCsv(result.columns, exportRows()), 'text/csv')}
+            >
+              CSV
+            </button>
+            <button
+              className="rt-btn"
+              title={filtering ? 'Export the filtered rows as JSON' : 'Export all rows as JSON'}
+              onClick={() =>
+                download(
+                  'result.json',
+                  // Filtered exports use the flat row shape — the filter operates on the
+                  // table projection, so a documents export couldn't honor it.
+                  filtering ? toJsonObjects(result.columns, exportRows()) : toJsonText(result),
+                  'application/json'
+                )
+              }
+            >
+              JSON
+            </button>
+          </div>
         </div>
       </div>
 
@@ -271,10 +377,16 @@ export default function ResultsPanel({ tab }: Props): JSX.Element {
           rowIndices={shownIndices}
           globalFilter=""
           tabId={tab.id}
-          editable={connection && !connection.readOnly ? result.editable : null}
+          editable={editable}
           readOnly={connection?.readOnly ?? true}
           requireCommit={connection?.requireCommit ?? true}
           isMongo={connection?.type === 'mongodb'}
+          newRows={tab.newRows}
+          deletedRows={tab.deletedRows}
+          selection={selection}
+          onSelectionChange={select}
+          onDeleteSelected={deleteSelected}
+          onDuplicateSelected={duplicateSelected}
           columnKinds={columnKinds}
           edits={tab.edits}
           hasMore={shownHasMore}
@@ -306,12 +418,23 @@ export default function ResultsPanel({ tab }: Props): JSX.Element {
         />
       )}
 
-      {/* Pending-edit commit bar — shown for both the table and document views, so an edit
-          staged in either can be reviewed/committed. Only in require-commit mode. */}
-      {connection?.requireCommit && (pendingEdits > 0 || tab.editError) && (
+      {/* Pending-change commit bar — shown for both the table and document views, so a change
+          staged in either can be reviewed/committed. In require-commit mode, and always for
+          added / deleted rows: those never write on their own. */}
+      {(connection?.requireCommit || rowChanges > 0) && (pendingEdits > 0 || tab.editError) && (
         <div className="edit-bar">
           <span>
             {pendingEdits} pending change{pendingEdits === 1 ? '' : 's'}
+            {rowChanges > 0 && (
+              <span className="edit-bar-detail">
+                {[
+                  tab.newRows.length > 0 && `${tab.newRows.length} new row${tab.newRows.length === 1 ? '' : 's'}`,
+                  tab.deletedRows.length > 0 && `${tab.deletedRows.length} to delete`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            )}
           </span>
           <button
             className="btn primary"

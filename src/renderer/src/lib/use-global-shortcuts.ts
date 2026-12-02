@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useAppStore } from '../state/store'
 import { resolveShortcut } from './shortcuts'
+import { pendingChangeCount } from './edit-staging'
 
 /**
  * App-wide keyboard shortcuts. Registered on the capture phase so our chords
@@ -72,7 +73,7 @@ export function useGlobalShortcuts(): void {
           // so this naturally honours that setting. Swallowed when nothing is staged
           // (saving a query to favourites is the ☆ Save button only now).
           const tab = s.tabs.find((t) => t.id === s.activeTabId)
-          if (tab && Object.keys(tab.edits).length > 0) s.openCommitModal(tab.id)
+          if (tab && pendingChangeCount(tab.edits, tab.newRows, tab.deletedRows) > 0) s.openCommitModal(tab.id)
           break
         }
       }

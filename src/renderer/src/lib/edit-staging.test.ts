@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import type { EditableResult, ColumnMeta } from '@shared/query'
-import { editKey, buildRowEdits, describeEdits, columnEditable, columnEditKey, editChangesValue } from './edit-staging'
+import {
+  editKey, buildRowEdits, describeEdits, columnEditable, columnEditKey, editChangesValue,
+  buildRowDeletes, duplicateValues, editsOutsideRows, pendingChangeCount
+} from './edit-staging'
 
 const editable: EditableResult = {
   table: { schema: 'public', name: 'users' },
@@ -111,5 +114,28 @@ describe('describeEdits', () => {
   it('omits the schema prefix when there is none', () => {
     const e: EditableResult = { table: { schema: null, name: 't' }, keyColumns: ['id'], columnSources: ['id', 'name', 'email'] }
     expect(describeEdits({ [editKey(0, 'name')]: 'X' }, cols, rows, null, e)[0].table).toBe('t')
+  })
+})
+
+describe('row changes', () => {
+  it('buildRowDeletes reads each deleted row key, skipping rows that are not loaded', () => {
+    expect(buildRowDeletes([1, 9], rows, editable)).toEqual([{ id: 2 }])
+  })
+  it('duplicateValues copies every real column except the key', () => {
+    const e: EditableResult = { ...editable, columnSources: ['id', 'name', null] }
+    expect(duplicateValues([1, 'a', 'computed'], undefined, e)).toEqual({ name: 'a' })
+  })
+  it('duplicateValues copies a Mongo document whole, minus _id', () => {
+    const e: EditableResult = { table: { schema: 'db', name: 'c' }, keyColumns: ['_id'], columnSources: ['_id', 'name'] }
+    expect(duplicateValues([7, 'a'], { _id: 7, name: 'a', hidden: { x: 1 } }, e)).toEqual({ name: 'a', hidden: { x: 1 } })
+  })
+  it('editsOutsideRows drops cell edits on rows staged for deletion', () => {
+    const dirty = { [editKey(0, 'name')]: 'A', [editKey(1, 'name')]: 'B' }
+    expect(editsOutsideRows(dirty, [1])).toEqual({ [editKey(0, 'name')]: 'A' })
+    expect(editsOutsideRows(dirty, [])).toBe(dirty)
+  })
+  it('pendingChangeCount adds cells, new rows and deletions', () => {
+    const dirty = { [editKey(0, 'name')]: 'A', [editKey(1, 'name')]: 'B' }
+    expect(pendingChangeCount(dirty, [{ id: 1, values: {} }], [1])).toBe(3)
   })
 })

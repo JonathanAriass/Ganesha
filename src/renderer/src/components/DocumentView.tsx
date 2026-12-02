@@ -96,7 +96,7 @@ export default function DocumentView({
     // re-bias it to the original field's type so a string stays a string.
     const value = coerceLibraryEditValue(params.newValue, original)
     useAppStore.getState().setCellEdit(tabId, editKey(target.rowIndex, target.path), value)
-    if (!requireCommit) void useAppStore.getState().commitEdits(tabId)
+    if (!requireCommit) void useAppStore.getState().commitEdits(tabId, { auto: true })
   }, [])
 
   const scrollRef = useRef<HTMLDivElement>(null)

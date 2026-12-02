@@ -1,7 +1,7 @@
 import { MongoClient } from 'mongodb'
 import type { Document, Filter, Sort, UpdateFilter } from 'mongodb'
 import { EJSON } from 'bson'
-import type { DatabaseDriver, ConnectParams, RunOptions, QueryRequest, QueryResult, DbObject, ObjectRef, ColumnInfo, TableEdits, Relationship, TableInfo, ColumnDetail, IndexInfo, TableSize } from '../types'
+import type { DatabaseDriver, ConnectParams, RunOptions, QueryRequest, QueryResult, DbObject, ObjectRef, ColumnInfo, TableEdits, AppliedEdits, Relationship, TableInfo, ColumnDetail, IndexInfo, TableSize } from '../types'
 import type { MongoCommand } from './command'
 import { isMongoCommandWrite } from './command'
 import { normalizeFind, normalizeScalar, normalizeValues, normalizeWriteResult } from './normalize'
@@ -120,14 +120,15 @@ export class MongoDriver implements DatabaseDriver {
     }
   }
 
-  async applyEdits(id: string, edits: TableEdits, opts: { readOnly: boolean }): Promise<{ updated: number }> {
+  async applyEdits(id: string, edits: TableEdits, opts: { readOnly: boolean }): Promise<AppliedEdits> {
     if (opts.readOnly) throw new Error('Connection is read-only: edits are blocked')
     if (!edits.table.schema) throw new Error('No database for the edit target')
     const { client } = this.require(id)
     const coll = client.db(edits.table.schema).collection(edits.table.name)
     // No multi-document transaction (standalone mongod doesn't support them): apply each
-    // updateOne in turn. $set is idempotent, so re-committing after a partial failure
-    // safely re-applies the ones that already succeeded.
+    // operation in turn. $set is idempotent, so re-committing cell edits after a partial
+    // failure is safe — but a delete or insert that already went through is not, so those
+    // run last and a failure then says how much was written.
     let updated = 0
     for (const row of edits.rows) {
       // EJSON round-trip: the _id comes back from the result as { $oid: … } / a scalar,
@@ -140,7 +141,26 @@ export class MongoDriver implements DatabaseDriver {
       }
       updated += res.matchedCount
     }
-    return { updated }
+    let deleted = 0
+    let inserted = 0
+    try {
+      for (const key of edits.deletes ?? []) {
+        const res = await coll.deleteOne(EJSON.deserialize(key) as Filter<Document>)
+        if (res.deletedCount !== 1) {
+          throw new Error(`Delete matched ${res.deletedCount} documents (expected exactly one) — the document may have changed`)
+        }
+        deleted += res.deletedCount
+      }
+      for (const values of edits.inserts ?? []) {
+        await coll.insertOne(EJSON.deserialize(values) as Document)
+        inserted++
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      if (deleted + inserted === 0) throw new Error(`${msg}; refresh and retry`)
+      throw new Error(`${msg}. ${deleted} deleted and ${inserted} inserted before this failed — refresh before retrying, or those would be applied twice`)
+    }
+    return { updated, inserted, deleted }
   }
 
   async runQuery(id: string, request: QueryRequest, opts: RunOptions): Promise<QueryResult> {

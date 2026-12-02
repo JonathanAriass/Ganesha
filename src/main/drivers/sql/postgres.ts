@@ -1,11 +1,11 @@
 import pg from 'pg'
 import type {
   DatabaseDriver, ConnectParams, RunOptions, QueryRequest, QueryResult, ColumnMeta,
-  DbObject, ObjectRef, ColumnInfo, EditableResult, TableEdits, Relationship,
+  DbObject, ObjectRef, ColumnInfo, EditableResult, TableEdits, AppliedEdits, Relationship,
   TableInfo, ColumnDetail, ConstraintInfo
 } from '../types'
 import { buildEditableResult, isSingleTableScan, type PerColumnSource } from './edit-target'
-import { buildUpdate } from './update-builder'
+import { buildUpdate, buildInsert, buildDelete } from './update-builder'
 import { groupIndexes, groupForeignKeys } from './table-info-shape'
 
 /** pg returns bigint counts/sizes as strings; a negative reltuples means "never analyzed". */
@@ -130,12 +130,21 @@ export class PostgresDriver implements DatabaseDriver {
     if (pid && pool) await pool.query('SELECT pg_cancel_backend($1)', [pid])
   }
 
-  async applyEdits(id: string, edits: TableEdits, opts: { readOnly: boolean }): Promise<{ updated: number }> {
+  async applyEdits(id: string, edits: TableEdits, opts: { readOnly: boolean }): Promise<AppliedEdits> {
     if (opts.readOnly) throw new Error('Connection is read-only: edits are blocked')
     const client = await this.requirePool(id).connect()
     try {
       await client.query('BEGIN')
       let updated = 0
+      let deleted = 0
+      for (const key of edits.deletes ?? []) {
+        const { sql, params } = buildDelete('postgres', edits.table, key)
+        const res = await client.query({ text: sql, values: params })
+        if (res.rowCount !== 1) {
+          throw new Error(`Delete affected ${res.rowCount} rows (expected exactly one) — the row may have changed; refresh and retry`)
+        }
+        deleted += res.rowCount
+      }
       for (const row of edits.rows) {
         const { sql, params } = buildUpdate('postgres', edits.table, row)
         const res = await client.query({ text: sql, values: params })
@@ -144,8 +153,14 @@ export class PostgresDriver implements DatabaseDriver {
         }
         updated += res.rowCount
       }
+      let inserted = 0
+      for (const values of edits.inserts ?? []) {
+        const { sql, params } = buildInsert('postgres', edits.table, values)
+        await client.query({ text: sql, values: params })
+        inserted++
+      }
       await client.query('COMMIT')
-      return { updated }
+      return { updated, inserted, deleted }
     } catch (e) {
       try { await client.query('ROLLBACK') } catch { /* already aborted */ }
       throw e

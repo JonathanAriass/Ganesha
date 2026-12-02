@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import type { SessionTab } from '@shared/domain'
 import type { QueryResult } from '@shared/query'
 import { filterKey, buildColumnFilters } from '@shared/query'
-import { buildRowEdits } from '../lib/edit-staging'
+import { buildRowEdits, buildRowDeletes, editsOutsideRows, pendingChangeCount, type NewRow } from '../lib/edit-staging'
+import { getTabActions } from '../lib/tab-actions'
 import { parseEditKey, setAtPath } from '../lib/doc-path'
 import { unwrap } from '../lib/result'
 import { type CloseMode } from '../lib/tab-close'
@@ -153,6 +154,10 @@ export interface QueryTabData {
   /** Staged (uncommitted) results-grid cell edits, keyed `rowId:colIndex`. Transient —
    *  never persisted; cleared whenever a new result lands. */
   edits: Record<string, unknown>
+  /** Staged (uncommitted) new rows, in the order they were added. Transient like `edits`. */
+  newRows: NewRow[]
+  /** ORIGINAL result indexes of rows staged for deletion. Transient like `edits`. */
+  deletedRows: number[]
   /** Last edit-commit error, shown in the grid's commit bar. */
   editError: string | null
   /** Last failed Cancel for this tab's in-flight run — shown in the status bar. */
@@ -302,10 +307,21 @@ interface AppState {
   setCellEdit: (tabId: string, key: string, value: unknown) => void
   /** Drop one staged cell edit (per-cell reset). */
   resetCellEdit: (tabId: string, key: string) => void
-  /** Drop all staged edits for a tab. */
+  /** Stage new rows (one per values map; `{}` = an empty row). Returns their ids. */
+  addNewRows: (tabId: string, values: Record<string, unknown>[]) => number[]
+  /** Set one column of a staged new row. */
+  setNewRowValue: (tabId: string, rowId: number, column: string, value: unknown) => void
+  /** Leave one column of a staged new row to the table's default again. */
+  resetNewRowValue: (tabId: string, rowId: number, column: string) => void
+  /** Drop staged new rows. */
+  removeNewRows: (tabId: string, rowIds: number[]) => void
+  /** Stage result rows for deletion, or take them back out (`deleted: false`). */
+  setRowsDeleted: (tabId: string, rowIndexes: number[], deleted: boolean) => void
+  /** Drop everything staged for a tab: cell edits, new rows and deletions. */
   discardEdits: (tabId: string) => void
-  /** Write the staged edits to the database (one batch), then adopt the new values. */
-  commitEdits: (tabId: string) => Promise<void>
+  /** Write everything staged to the database (one batch). Cell edits alone are adopted into
+   *  the shown rows; with new or deleted rows the query is run again instead. */
+  commitEdits: (tabId: string, opts?: { auto?: boolean }) => Promise<void>
 
   // ── Run all (script execution) ────────────────────────────────────────────
   startScript: (id: string, total: number, runId: string) => void
@@ -372,6 +388,8 @@ function blankTab(fields: {
     error: null,
     scriptRun: null,
     edits: {},
+    newRows: [],
+    deletedRows: [],
     editError: null,
     cancelError: null,
   }
@@ -391,6 +409,9 @@ function withMirror<S extends {
     activeConnectionId: next.activeConnByPane[next.focusedPane],
   }
 }
+
+/** Ids for staged new rows — unique for the session, never reused. */
+let nextNewRowId = 1
 
 export const useAppStore = create<AppState>((set, get) => ({
   activeConnectionId: null,
@@ -809,7 +830,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       tabs: s.tabs.map((t) =>
         // scriptRun cleared: a single run supersedes a previous script's results.
         // Staged edits belong to the old result, so they're dropped on a new run.
-        t.id === id ? { ...t, running: true, error: null, cancelError: null, queryId, lastRunText: text, runOnOpen: false, scriptRun: null, edits: {}, editError: null, resultQueryId: null, hasMore: false, loadingMore: false, filter: '', columnFilters: {}, filterView: null } : t
+        t.id === id ? { ...t, running: true, error: null, cancelError: null, queryId, lastRunText: text, runOnOpen: false, scriptRun: null, edits: {}, newRows: [], deletedRows: [], editError: null, resultQueryId: null, hasMore: false, loadingMore: false, filter: '', columnFilters: {}, filterView: null } : t
       ),
     })),
 
@@ -820,8 +841,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         if ('result' in payload)
           // Keep the finished queryId as resultQueryId so scroll load-more can page it.
           // cancelError cleared: a cancel-failure message is moot once the run it targeted ends.
-          return { ...t, running: false, queryId: null, resultQueryId: t.queryId, hasMore: payload.result.hasMore ?? false, loadingMore: false, result: payload.result, error: null, cancelError: null, scriptRun: null, edits: {}, editError: null }
-        return { ...t, running: false, queryId: null, resultQueryId: null, hasMore: false, loadingMore: false, error: payload.error, result: null, cancelError: null, scriptRun: null, edits: {}, editError: null }
+          return { ...t, running: false, queryId: null, resultQueryId: t.queryId, hasMore: payload.result.hasMore ?? false, loadingMore: false, result: payload.result, error: null, cancelError: null, scriptRun: null, edits: {}, newRows: [], deletedRows: [], editError: null }
+        return { ...t, running: false, queryId: null, resultQueryId: null, hasMore: false, loadingMore: false, error: payload.error, result: null, cancelError: null, scriptRun: null, edits: {}, newRows: [], deletedRows: [], editError: null }
       }),
     })),
 
@@ -964,11 +985,62 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   discardEdits: (tabId) =>
-    set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, edits: {}, editError: null } : t)) })),
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, edits: {}, newRows: [], deletedRows: [], editError: null } : t)) })),
 
-  commitEdits: async (tabId) => {
+  addNewRows: (tabId, values) => {
+    const added = values.map((v) => ({ id: nextNewRowId++, values: { ...v } }))
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, newRows: [...t.newRows, ...added], editError: null } : t)),
+    }))
+    return added.map((r) => r.id)
+  },
+
+  setNewRowValue: (tabId, rowId, column, value) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId
+          ? { ...t, newRows: t.newRows.map((r) => (r.id === rowId ? { ...r, values: { ...r.values, [column]: value } } : r)), editError: null }
+          : t
+      ),
+    })),
+
+  resetNewRowValue: (tabId, rowId, column) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => {
+        if (t.id !== tabId) return t
+        return {
+          ...t,
+          newRows: t.newRows.map((r) => {
+            if (r.id !== rowId) return r
+            const values = { ...r.values }
+            delete values[column]
+            return { ...r, values }
+          }),
+        }
+      }),
+    })),
+
+  removeNewRows: (tabId, rowIds) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, newRows: t.newRows.filter((r) => !rowIds.includes(r.id)) } : t)),
+    })),
+
+  setRowsDeleted: (tabId, rowIndexes, deleted) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => {
+        if (t.id !== tabId) return t
+        const rest = t.deletedRows.filter((i) => !rowIndexes.includes(i))
+        return { ...t, deletedRows: deleted ? [...rest, ...rowIndexes].sort((a, b) => a - b) : rest, editError: null }
+      }),
+    })),
+
+  commitEdits: async (tabId, opts) => {
     const tab = get().tabs.find((t) => t.id === tabId)
-    if (!tab || !tab.result?.editable || Object.keys(tab.edits).length === 0) return
+    if (!tab || !tab.result?.editable) return
+    // A cell edit on a write-immediately connection: hold it while rows are staged to be
+    // added or deleted, so those only ever go out through the reviewed commit.
+    if (opts?.auto && (tab.newRows.length > 0 || tab.deletedRows.length > 0)) return
+    if (pendingChangeCount(tab.edits, tab.newRows, tab.deletedRows) === 0) return
     const editable = tab.result.editable
     const rows = tab.result.rows
     try {
@@ -979,18 +1051,31 @@ export const useAppStore = create<AppState>((set, get) => ({
         lookup = rows.slice()
         tab.filterView.indices.forEach((origIdx, k) => { lookup[origIdx] = tab.filterView!.rows[k] })
       }
-      const rowEdits = buildRowEdits(tab.edits, lookup, editable)
-      await window.api.edits.apply({ connectionId: tab.connectionId, table: editable.table, rows: rowEdits }).then(unwrap)
+      const cellEdits = editsOutsideRows(tab.edits, tab.deletedRows)
+      const rowEdits = buildRowEdits(cellEdits, lookup, editable)
+      const inserts = tab.newRows.map((r) => r.values)
+      const deletes = buildRowDeletes(tab.deletedRows, lookup, editable)
+      await window.api.edits
+        .apply({ connectionId: tab.connectionId, table: editable.table, rows: rowEdits, inserts, deletes })
+        .then(unwrap)
       // The write succeeded against the rows the user saw. If a new query for this tab
       // finished mid-commit, it already replaced the result (and cleared edits) — don't
       // adopt the values into the fresh result's rows.
       if (get().tabs.find((t) => t.id === tabId)?.result?.rows !== rows) return
-      const applied = Object.entries(tab.edits).map(([k, value]) => {
+      if (inserts.length > 0 || deletes.length > 0) {
+        // Rows came or went: the shown result (and main's cached copy behind paging and
+        // filtering) no longer matches the table, and a new row's generated values are only
+        // known to the database. Run the query again rather than patch the rows by hand.
+        set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, edits: {}, newRows: [], deletedRows: [], editError: null } : t)) }))
+        getTabActions(tabId)?.refresh()
+        return
+      }
+      const applied = Object.entries(cellEdits).map(([k, value]) => {
         const { rowIndex, path } = parseEditKey(k)
         return { rowIndex, path, value }
       })
       get().applyResultEdits(tabId, applied)
-      set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, edits: {}, editError: null } : t)) }))
+      set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, edits: {}, newRows: [], deletedRows: [], editError: null } : t)) }))
     } catch (e) {
       // Leave the staged edits intact so the user can retry or reset.
       set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, editError: e instanceof Error ? e.message : String(e) } : t)) }))
@@ -1014,6 +1099,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               runOnOpen: false,
               scriptRun: { runId, total, entries: [], stopRequested: false },
               edits: {},
+              newRows: [],
+              deletedRows: [],
               editError: null,
             }
           : t

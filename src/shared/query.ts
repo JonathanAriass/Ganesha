@@ -21,6 +21,15 @@ export interface RowEdit {
   set: Record<string, unknown>
 }
 
+/** Everything one commit writes to a table: changed cells, new rows and removed rows.
+ *  `inserts` are column → value maps (columns left out take the table's default);
+ *  `deletes` are row keys, like `RowEdit.key`. */
+export interface TableChanges {
+  rows: RowEdit[]
+  inserts?: Record<string, unknown>[]
+  deletes?: Record<string, unknown>[]
+}
+
 export interface QueryResult {
   columns: ColumnMeta[]
   rows: unknown[][]

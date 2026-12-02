@@ -3912,3 +3912,97 @@ mark.hl {
 
 /* Settings: a short numeric field does not need the row's full width. */
 .modal .form-row input.settings-number { width: 120px; }
+
+/* ── Results toolbar ── one quiet row with no rule under it: the view switch, the filter
+   field (its match options live inside it, as in an editor's find box), per-column filters,
+   and at the far end the result's notices and exports. Everything is control-height and
+   borderless; what is on is shown by fill. Wraps when the pane is narrow. */
+.results-toolbar { flex-wrap: wrap; gap: var(--gap); border-bottom: none; padding: var(--gap) var(--gap) 6px; }
+.results-toolbar .seg { border: none; border-radius: var(--radius-md); background: var(--bg); }
+.results-toolbar .seg-btn { border-radius: calc(var(--radius-md) - 2px); }
+.results-toolbar .seg-btn.active { box-shadow: none; }
+.results-toolbar .seg-btn:focus-visible, .rt-btn:focus-visible, .rt-mode:focus-visible, .rt-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rt-search {
+  display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 200px; max-width: 460px;
+  height: var(--control-h); padding: 0 4px 0 10px; box-sizing: border-box;
+  background: var(--bg-3); border: 1px solid transparent; border-radius: var(--radius-md); color: var(--text-2);
+}
+.rt-search:focus-within { border-color: var(--accent); }
+.rt-search.invalid { border-color: var(--danger-text); }
+.rt-search-input {
+  flex: 1; min-width: 0; height: 100%; padding: 0; background: none; border: none; outline: none;
+  color: var(--text); font: inherit; font-size: var(--fs-sm);
+}
+.rt-search .filter-count { font-size: var(--fs-xs); }
+.rt-clear {
+  display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; flex-shrink: 0;
+  background: none; border: none; border-radius: 50%; color: var(--text-2); cursor: pointer;
+}
+.rt-clear:hover { color: var(--text); background: var(--hover-overlay); }
+.rt-modes { display: flex; gap: 1px; flex-shrink: 0; }
+.rt-mode {
+  min-width: 26px; height: calc(var(--control-h) - 8px); padding: 0 5px;
+  background: none; border: none; border-radius: calc(var(--radius-md) - 3px);
+  color: var(--text-2); font-family: ui-monospace, 'SF Mono', monospace; font-size: var(--fs-xs); cursor: pointer;
+}
+.rt-mode-word { text-decoration: underline; text-underline-offset: 3px; }
+.rt-mode:hover { color: var(--text); background: var(--hover-overlay); }
+.rt-mode[aria-pressed='true'], .rt-btn[aria-pressed='true'] { color: var(--text); background: color-mix(in srgb, var(--accent) 26%, transparent); }
+.rt-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: var(--control-h); padding: 0 10px; flex-shrink: 0;
+  background: none; border: none; border-radius: var(--radius-md);
+  color: var(--text-2); font: inherit; font-size: var(--fs-sm); white-space: nowrap; cursor: pointer;
+}
+.rt-btn:hover { color: var(--text); background: var(--hover-overlay); }
+.rt-badge {
+  min-width: 16px; padding: 0 4px; border-radius: 999px; text-align: center;
+  background: var(--accent); color: #fff; font-size: var(--fs-xs); line-height: 16px;
+}
+.rt-end { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.rt-export { display: flex; align-items: center; color: var(--text-2); padding-left: 8px; }
+.rt-export .rt-btn { padding: 0 8px; }
+.results-toolbar .chip-warn { border: none; background: color-mix(in srgb, var(--warn) 14%, transparent); padding: 3px 9px; margin-right: 6px; white-space: nowrap; }
+/* The per-column filter row under the headers: same filled field as the toolbar's. */
+.col-filter-input { border-radius: calc(var(--radius-md) - 3px); padding: 3px 7px; }
+
+/* ── Row changes: pick rows in the gutter, add / duplicate / delete, staged until commit ── */
+.grid-wrap:focus { outline: none; }
+.grid-gutter, .grid-gutter-head { padding: 0 8px 0 4px; }
+.grid-gutter {
+  align-self: stretch; display: flex; align-items: center; justify-content: flex-end;
+  color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+  cursor: pointer; user-select: none;
+}
+.grid-gutter:hover { color: var(--text); background: var(--hover-overlay); }
+/* After .odd / :hover in the cascade so a picked row keeps its tint. */
+.grid-row.picked { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.grid-row.picked .grid-gutter { color: var(--text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+/* Staged for deletion: struck through and tinted until the commit (or a restore). */
+.grid-row.row-deleted { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.grid-row.row-deleted .grid-cell:not(.grid-gutter) { text-decoration: line-through; color: var(--text-2); }
+.grid-row.row-deleted .grid-gutter { color: var(--danger-text); font-weight: 600; }
+.grid-row.row-deleted.picked { background: color-mix(in srgb, var(--danger) 24%, transparent); }
+/* Staged new rows sit in normal flow above the virtual list. */
+.grid-new-rows { min-width: var(--grid-min); }
+.grid-row.new-row { position: relative; background: color-mix(in srgb, var(--ok) 11%, transparent); }
+.grid-row.new-row.picked { background: color-mix(in srgb, var(--ok) 22%, transparent); }
+.grid-row.new-row .grid-gutter { color: var(--ok); font-weight: 600; font-size: var(--fs-sm); }
+.grid-row.new-row .grid-cell { align-self: stretch; display: flex; align-items: center; position: relative; }
+.grid-row.new-row .grid-cell.editable { cursor: text; }
+.grid-row.new-row .grid-cell.editable:hover { background: var(--hover-overlay); }
+.grid-row.new-row .grid-cell.cell-set:hover .cell-reset { opacity: 1; }
+.cell-default { color: var(--text-2); font-style: italic; opacity: 0.5; }
+.rt-rows { display: flex; align-items: center; gap: 2px; }
+.rt-btn:disabled { opacity: 0.4; cursor: default; }
+.rt-btn:disabled:hover { color: var(--text-2); background: none; }
+.rt-btn-danger:hover:not(:disabled) { color: var(--danger-text); }
+.edit-bar-detail { margin-left: 8px; color: var(--text-2); }
+.commit-section + .commit-section { margin-top: 14px; }
+.commit-heading { margin: 0 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.commit-heading-del { color: var(--danger-text); }
+.commit-heading-add { color: var(--ok); }
+.commit-rows { margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.commit-rows li { padding: 4px 8px; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commit-pair + .commit-pair { margin-left: 12px; }
+.commit-defaults { color: var(--text-2); font-style: italic; }
+.commit-modal .modal-body { max-height: 60vh; overflow-y: auto; }

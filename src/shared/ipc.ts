@@ -5,7 +5,7 @@ import type {
   LocalModel, CatalogModel, LlmConversation, LlmMessage, SsmTunnel, SsmTunnelInput, AwsInstance
 } from './domain'
 import type { DetectedImport, ExportResult, ImportPreview, ImportResult } from './transfer'
-import type { QueryResult, RowEdit, FilterQuery } from './query'
+import type { QueryResult, TableChanges, FilterQuery } from './query'
 import type { DbObject, ObjectRef, ColumnInfo, Relationship, TableColumns, TableInfo } from './schema'
 import type { TelescopeEntry, TelescopeEntryDetail, TelescopePage, TelescopeDetectResult, TelescopeFilter } from './telescope'
 
@@ -75,8 +75,8 @@ export interface IpcChannels {
   'telescope.startTail': { req: string; res: null }
   'telescope.stopTail': { req: string; res: null }
   'edits.apply': {
-    req: { connectionId: string; table: { schema: string | null; name: string }; rows: RowEdit[] }
-    res: { updated: number }
+    req: { connectionId: string; table: { schema: string | null; name: string } } & TableChanges
+    res: { updated: number; inserted: number; deleted: number }
   }
   'clipboard.copy': { req: string; res: null }
   'dialog.pickDirectory': { req: void; res: string | null }

@@ -1,12 +1,12 @@
 import mysql from 'mysql2/promise'
 import type {
   DatabaseDriver, ConnectParams, RunOptions, QueryRequest, QueryResult, ColumnMeta,
-  DbObject, ObjectRef, ColumnInfo, EditableResult, TableEdits, Relationship,
+  DbObject, ObjectRef, ColumnInfo, EditableResult, TableEdits, AppliedEdits, Relationship,
   TableInfo, ColumnDetail, ConstraintInfo
 } from '../types'
 import type { ConnectionType } from '../../../shared/domain'
 import { buildEditableResult, isSingleTableScan, type PerColumnSource } from './edit-target'
-import { buildUpdate } from './update-builder'
+import { buildUpdate, buildInsert, buildDelete } from './update-builder'
 import { groupIndexes, groupForeignKeys } from './table-info-shape'
 
 /** mysql2 may return bigint sizes as strings (supportBigNumbers); coerce, garbage → null. */
@@ -141,12 +141,22 @@ export class MySqlDriver implements DatabaseDriver {
     if (threadId && pool) await pool.query('KILL QUERY ?', [threadId])
   }
 
-  async applyEdits(id: string, edits: TableEdits, opts: { readOnly: boolean }): Promise<{ updated: number }> {
+  async applyEdits(id: string, edits: TableEdits, opts: { readOnly: boolean }): Promise<AppliedEdits> {
     if (opts.readOnly) throw new Error('Connection is read-only: edits are blocked')
     const conn = await this.requirePool(id).getConnection()
     try {
       await conn.beginTransaction()
       let updated = 0
+      let deleted = 0
+      for (const key of edits.deletes ?? []) {
+        const { sql, params } = buildDelete('mysql', edits.table, key)
+        const [res] = await conn.query(sql, params)
+        const affected = (res as { affectedRows?: number }).affectedRows ?? 0
+        if (affected !== 1) {
+          throw new Error(`Delete affected ${affected} rows (expected exactly one) — the row may have changed; refresh and retry`)
+        }
+        deleted += affected
+      }
       for (const row of edits.rows) {
         const { sql, params } = buildUpdate('mysql', edits.table, row)
         const [res] = await conn.query(sql, params)
@@ -156,8 +166,14 @@ export class MySqlDriver implements DatabaseDriver {
         }
         updated += affected
       }
+      let inserted = 0
+      for (const values of edits.inserts ?? []) {
+        const { sql, params } = buildInsert('mysql', edits.table, values)
+        await conn.query(sql, params)
+        inserted++
+      }
       await conn.commit()
-      return { updated }
+      return { updated, inserted, deleted }
     } catch (e) {
       try { await conn.rollback() } catch { /* already rolled back */ }
       throw e

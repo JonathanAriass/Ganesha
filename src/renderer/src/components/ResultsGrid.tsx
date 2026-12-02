@@ -12,7 +12,7 @@ import type { ColumnMeta, EditableResult } from '@shared/query'
 import { cellText } from '../lib/grid-text'
 import { displayCellText, cellMatchesDateAware, type DateKind } from '../lib/date-format'
 import { buildGridTemplate, gridMinWidth, clampColumnWidth, autoFitWidth } from '../lib/column-size'
-import { columnEditable, columnEditKey, editChangesValue } from '../lib/edit-staging'
+import { columnEditable, columnEditKey, editChangesValue, type NewRow } from '../lib/edit-staging'
 import { coerceMongoEditValue } from '../lib/mongo-edit-value'
 import { shouldLoadMore } from '../lib/load-more'
 import { highlightSegments } from '../lib/highlight'
@@ -63,7 +63,24 @@ interface Props {
   highlight?: { terms: string[]; regex: boolean; caseSensitive: boolean; wholeWord: boolean } | null
   /** Total match count, for the "X / N" next/prev navigator (shown when highlighting). */
   matchTotal?: number
+  /** Rows staged for insertion, shown above the result rows until committed. */
+  newRows?: NewRow[]
+  /** ORIGINAL result indexes of rows staged for deletion. */
+  deletedRows?: number[]
+  /** Picked rows: `r<original index>` for a result row, `n<id>` for a staged new row. */
+  selection?: ReadonlySet<string>
+  onSelectionChange?: (next: Set<string>) => void
+  /** Delete (or restore) / duplicate the picked rows — the grid's keyboard shortcuts. */
+  onDeleteSelected?: () => void
+  onDuplicateSelected?: () => void
 }
+
+/** Width of the row-number gutter that picks rows (shown on editable results). */
+const GUTTER_W = 44
+const NO_ROWS: NewRow[] = []
+const NO_INDEXES: number[] = []
+const NO_SELECTION: ReadonlySet<string> = new Set()
+const has = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
 
 export default function ResultsGrid({
   columns,
@@ -86,6 +103,12 @@ export default function ResultsGrid({
   onColumnFilter,
   highlight,
   matchTotal,
+  newRows = NO_ROWS,
+  deletedRows = NO_INDEXES,
+  selection = NO_SELECTION,
+  onSelectionChange,
+  onDeleteSelected,
+  onDuplicateSelected,
 }: Props): JSX.Element {
   const [sorting, setSorting] = useState<SortingState>([])
   const selKey = resultKey ?? null
@@ -105,6 +128,12 @@ export default function ResultsGrid({
   // survive grid churn); `edits` is this tab's map. Only `editing` (which cell is open
   // for editing) is local; it self-invalidates when a new result replaces `rows`.
   const [editing, setEditing] = useState<{ rowIndex: number; colIndex: number } | null>(null)
+  // The open cell of a staged NEW row (its own state: new rows aren't result rows).
+  const [editingNew, setEditingNew] = useState<{ id: number; colIndex: number } | null>(null)
+  // Rows can be picked (to delete / duplicate) whenever the result is editable.
+  const canPick = !!editable && !readOnly && !!tabId && !!onSelectionChange
+  // Display position of the last plain/⌘ pick — the other end of a shift-click range.
+  const anchorRef = useRef<number | null>(null)
   // The current match for next/prev navigation (index into the displayed rows; -1 = none).
   const [matchCursor, setMatchCursor] = useState(-1)
   // Close an open cell editor + reset the match cursor when the RESULT/QUERY changes — not on a
@@ -114,6 +143,7 @@ export default function ResultsGrid({
     keyRef.current = selKey
     if (editing) setEditing(null)
     if (matchCursor !== -1) setMatchCursor(-1)
+    anchorRef.current = null
   }
   const store = useAppStore.getState
 
@@ -203,8 +233,57 @@ export default function ResultsGrid({
     // SQL binds the raw string (the server coerces); Mongo needs a typed value for $set.
     const stored = isMongo ? coerceMongoEditValue(value as string | null, original) : value
     store().setCellEdit(tabId, k, stored)
-    if (!requireCommit) void store().commitEdits(tabId) // fast-commit: write immediately
+    if (!requireCommit) void store().commitEdits(tabId, { auto: true }) // fast-commit: write immediately
   }
+
+  // ── Staged new rows ──
+  // Set one cell of a new row. Leaving an untouched cell empty keeps it on the table's default.
+  function stageNewCell(row: NewRow, colIndex: number, value: unknown): void {
+    const src = editable?.columnSources[colIndex]
+    setEditingNew(null)
+    if (!tabId || !src) return
+    const set = has(row.values, src)
+    if (!set && value === '') return
+    if (set && !editChangesValue(value, row.values[src])) return
+    // Mongo needs a typed value; a copied field keeps its type, a fresh one is read as JSON.
+    const stored = isMongo ? coerceMongoEditValue(value as string | null, row.values[src]) : value
+    store().setNewRowValue(tabId, row.id, src, stored)
+  }
+  // Tab / Shift+Tab in a new row's editor moves to the next column that takes a value.
+  function nextNewCell(row: NewRow, colIndex: number, back: boolean): void {
+    const step = back ? -1 : 1
+    for (let i = colIndex + step; i >= 0 && i < columns.length; i += step) {
+      if (editable?.columnSources[i]) {
+        setEditingNew({ id: row.id, colIndex: i })
+        return
+      }
+    }
+  }
+
+  // ── Row picking (gutter) ──
+  // Click = that row only (again = none) · ⌘/Ctrl-click = add/remove · Shift-click = the range
+  // from the last pick, in display order. `displayIdx` is null for staged new rows.
+  function pick(e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }, id: string, displayIdx: number | null): void {
+    if (!onSelectionChange) return
+    let next: Set<string>
+    if (e.shiftKey && displayIdx !== null && anchorRef.current !== null) {
+      const [a, b] = [Math.min(anchorRef.current, displayIdx), Math.max(anchorRef.current, displayIdx)]
+      next = new Set(selection)
+      for (let i = a; i <= b && i < tableRows.length; i++) next.add(`r${originalIndex(Number(tableRows[i].id))}`)
+    } else if (e.metaKey || e.ctrlKey) {
+      next = new Set(selection)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      anchorRef.current = displayIdx
+    } else {
+      next = selection.size === 1 && selection.has(id) ? new Set() : new Set([id])
+      anchorRef.current = displayIdx
+    }
+    onSelectionChange(next)
+    parentRef.current?.focus({ preventScroll: true }) // so Delete / ⌘D reach the grid
+  }
+  const originalIndex = (pos: number): number => (rowIndices ? rowIndices[pos] : pos)
+  const deletedSet = useMemo(() => new Set(deletedRows), [deletedRows])
 
   const density = useDensity()
   const rowHeight = DENSITY_METRICS[density].gridRowHeight
@@ -213,7 +292,15 @@ export default function ResultsGrid({
     getScrollElement: () => parentRef.current,
     estimateSize: () => rowHeight,
     overscan: 10,
+    // The staged new rows sit in normal flow above the virtual list.
+    scrollMargin: newRows.length * rowHeight,
   })
+  // A row was just added: bring the new rows into view.
+  const newCount = useRef(newRows.length)
+  useEffect(() => {
+    if (newRows.length > newCount.current) parentRef.current?.scrollTo({ top: 0 })
+    newCount.current = newRows.length
+  }, [newRows.length])
   // estimateSize is captured at render; re-measure so cached sizes follow a density change.
   useEffect(() => {
     virtualizer.measure()
@@ -247,8 +334,11 @@ export default function ResultsGrid({
   // The grid template + scroll min-width live in CSS variables on .grid-wrap, so the header
   // and every row pick them up via CSS — a drag updates one property on the node (below)
   // instead of re-rendering the virtualized grid each frame.
-  const template = buildGridTemplate(columns.length, widths)
-  const minW = gridMinWidth(columns.length, widths)
+  const gutter = canPick ? GUTTER_W : 0
+  const templateFor = (w: Record<number, number>): string =>
+    (gutter ? `${gutter}px ` : '') + buildGridTemplate(columns.length, w)
+  const template = templateFor(widths)
+  const minW = gridMinWidth(columns.length, widths) + gutter
   const wrapStyle = { '--grid-cols': template, '--grid-min': `${minW}px` } as CSSProperties
 
   // Drag a header's right edge → set that column's px width. Uses pointer capture (like the
@@ -278,8 +368,8 @@ export default function ResultsGrid({
     d.moved = true
     d.live = { ...d.live, [d.colIndex]: clampColumnWidth(d.startW + (e.clientX - d.startX)) }
     const wrap = parentRef.current
-    wrap?.style.setProperty('--grid-cols', buildGridTemplate(columns.length, d.live))
-    wrap?.style.setProperty('--grid-min', `${gridMinWidth(columns.length, d.live)}px`)
+    wrap?.style.setProperty('--grid-cols', templateFor(d.live))
+    wrap?.style.setProperty('--grid-min', `${gridMinWidth(columns.length, d.live) + gutter}px`)
   }
 
   function endResize(): void {
@@ -313,10 +403,30 @@ export default function ResultsGrid({
     <div className="grid-area">
       <ScrollArrows target=".grid-wrap" axis="both" insetTop=".grid-header" />
       <div className="grid-col">
-        <div className="grid-wrap" ref={parentRef} style={wrapStyle}>
+        <div
+          className="grid-wrap"
+          ref={parentRef}
+          style={wrapStyle}
+          tabIndex={canPick ? -1 : undefined}
+          onKeyDown={(e) => {
+            if (!canPick || selection.size === 0) return
+            if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+              e.preventDefault()
+              onDeleteSelected?.()
+            } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
+              e.preventDefault()
+              onDuplicateSelected?.()
+            } else if (e.key === 'Escape') {
+              e.stopPropagation()
+              onSelectionChange?.(new Set())
+            }
+          }}
+        >
           {/* sticky header stack: column names + optional per-column filter row */}
           <div className="grid-header">
           <div className="grid-head">
+            {canPick && <div className="grid-cell grid-gutter-head" aria-hidden="true" />}
             {table.getHeaderGroups()[0]?.headers.map((header) => {
               const sorted = header.column.getIsSorted()
               return (
@@ -348,6 +458,7 @@ export default function ResultsGrid({
 
           {showFilterRow && (
             <div className="grid-filter-row">
+              {canPick && <div className="grid-cell grid-gutter-head" aria-hidden="true" />}
               {table.getHeaderGroups()[0]?.headers.map((header) => {
                 const colIndex = Number(header.column.id)
                 return (
@@ -366,17 +477,91 @@ export default function ResultsGrid({
           )}
           </div>
 
+          {/* staged new rows: in flow above the result rows, until committed */}
+          {newRows.length > 0 && (
+            <div className="grid-new-rows">
+              {newRows.map((nr) => {
+                const id = `n${nr.id}`
+                return (
+                  <div key={nr.id} className={`grid-row new-row${selection.has(id) ? ' picked' : ''}`}>
+                    {canPick && (
+                      <div
+                        className="grid-cell grid-gutter"
+                        role="button"
+                        aria-pressed={selection.has(id)}
+                        title="New row — not written until you commit. Click to select."
+                        onClick={(e) => pick(e, id, null)}
+                      >
+                        +
+                      </div>
+                    )}
+                    {columns.map((c, colIndex) => {
+                      const src = editable?.columnSources[colIndex] ?? null
+                      if (src === null) {
+                        return <div key={colIndex} className="grid-cell cell-blank" title={`${c.name} is not a column of this table`} />
+                      }
+                      const set = has(nr.values, src)
+                      const raw = nr.values[src]
+                      if (editingNew?.id === nr.id && editingNew.colIndex === colIndex) {
+                        return (
+                          <EditingCell
+                            key={colIndex}
+                            initial={set ? raw : null}
+                            onCommit={(v) => stageNewCell(nr, colIndex, v)}
+                            onCancel={() => setEditingNew(null)}
+                            onTab={(back) => nextNewCell(nr, colIndex, back)}
+                          />
+                        )
+                      }
+                      return (
+                        <div
+                          key={colIndex}
+                          className={`grid-cell editable${set ? ' cell-set' : ''}`}
+                          title={set ? cellText(raw) : `${c.name}: left to the table's default`}
+                          onClick={() => setEditingNew({ id: nr.id, colIndex })}
+                        >
+                          {!set ? (
+                            <span className="cell-default">default</span>
+                          ) : raw === null || raw === undefined ? (
+                            <span className="cell-null">NULL</span>
+                          ) : (
+                            displayCellText(raw, kindOf(colIndex))
+                          )}
+                          {set && tabId && (
+                            <button
+                              className="cell-reset"
+                              title="Back to the default"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                store().resetNewRowValue(tabId, nr.id, src)
+                              }}
+                            >
+                              ↺
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
           {/* virtualized rows */}
           <div style={{ height: virtualizer.getTotalSize(), position: 'relative', minWidth: 'var(--grid-min)' }}>
             {virtualizer.getVirtualItems().map((virtualRow) => {
               const row = tableRows[virtualRow.index]
               const pos = Number(row.id) // position in the displayed (possibly filtered) rows
               const rowIndex = rowIndices ? rowIndices[pos] : pos // original result index (edit keys)
+              const pickId = `r${rowIndex}`
+              const isPicked = selection.has(pickId)
+              const isDeleted = deletedSet.has(rowIndex)
               return (
                 <div
                   key={row.id}
-                  className={`grid-row${virtualRow.index % 2 === 1 ? ' odd' : ''}${row.id === selId ? ' selected' : ''}${virtualRow.index === matchCursor ? ' match-current' : ''}`}
-                  style={{ transform: `translateY(${virtualRow.start}px)` }}
+                  className={`grid-row${virtualRow.index % 2 === 1 ? ' odd' : ''}${row.id === selId ? ' selected' : ''}${virtualRow.index === matchCursor ? ' match-current' : ''}${isPicked ? ' picked' : ''}${isDeleted ? ' row-deleted' : ''}`}
+                  style={{ transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)` }}
                   onClick={(e) => {
                     if (selTimer.current !== null) {
                       window.clearTimeout(selTimer.current)
@@ -394,6 +579,20 @@ export default function ResultsGrid({
                     }, 250)
                   }}
                 >
+                  {canPick && (
+                    <div
+                      className="grid-cell grid-gutter"
+                      role="button"
+                      aria-pressed={isPicked}
+                      title={isDeleted ? 'Will be deleted on commit. Click to select.' : 'Click to select · Shift or ⌘ for several'}
+                      onClick={(e) => {
+                        e.stopPropagation() // not a row click: don't open the inspector
+                        pick(e, pickId, virtualRow.index)
+                      }}
+                    >
+                      {isDeleted ? '−' : virtualRow.index + 1}
+                    </div>
+                  )}
                   {row.getVisibleCells().map((cell) => {
                     const colIndex = Number(cell.column.id)
                     const dk = cellKey(rowIndex, colIndex)
@@ -412,7 +611,7 @@ export default function ResultsGrid({
                         />
                       )
                     }
-                    const editableCell = colEditable(colIndex)
+                    const editableCell = colEditable(colIndex) && !isDeleted
                     return (
                       <div
                         key={cell.id}

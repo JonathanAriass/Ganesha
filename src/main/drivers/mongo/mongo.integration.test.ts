@@ -176,6 +176,19 @@ describe('MongoDriver (integration, requires Docker)', () => {
     expect(doc.tags).toEqual(['z', 'b']) // array element set
   })
 
+  it('applyEdits deletes and inserts documents', async () => {
+    await driver.runQuery(id, { kind: 'mongo', command: { op: 'insertMany', collection: 'edit_rows', documents: [{ _id: 1, name: 'a' }, { _id: 2, name: 'b' }] } }, { maxRows: 100, queryId: 'r0', readOnly: false })
+    const table = { schema: 'testdb', name: 'edit_rows' }
+    const r = await driver.applyEdits(id, { table, rows: [], deletes: [{ _id: 2 }], inserts: [{ name: 'copy', when: { $date: '2024-01-02T03:04:05.000Z' } }, {}] }, { readOnly: false })
+    expect(r).toEqual({ updated: 0, inserted: 2, deleted: 1 })
+    const after = await driver.runQuery(id, { kind: 'mongo', command: { op: 'find', collection: 'edit_rows', sort: { name: 1 } } }, { maxRows: 100, queryId: 'r1', readOnly: false })
+    expect(after.documents!.map((d) => d.name)).toEqual([undefined, 'a', 'copy'])
+    expect(after.documents![2].when).toEqual({ $date: '2024-01-02T03:04:05Z' })
+    await expect(
+      driver.applyEdits(id, { table, rows: [], deletes: [{ _id: 999 }] }, { readOnly: false })
+    ).rejects.toThrow(/expected exactly one/i)
+  })
+
   it('applyEdits refuses on read-only and throws when the document is gone', async () => {
     await expect(driver.applyEdits(id, { table: { schema: 'testdb', name: 'edit_c' }, rows: [{ key: { _id: 1 }, set: { name: 'z' } }] }, { readOnly: true })).rejects.toThrow(/read-only/i)
     await expect(driver.applyEdits(id, { table: { schema: 'testdb', name: 'edit_c' }, rows: [{ key: { _id: 9999 }, set: { name: 'z' } }] }, { readOnly: false })).rejects.toThrow(/matched 0|expected exactly one/i)

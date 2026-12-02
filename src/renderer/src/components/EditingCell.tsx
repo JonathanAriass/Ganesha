@@ -9,11 +9,15 @@ export default function EditingCell({
   initial,
   onCommit,
   onCancel,
+  onTab,
   className = 'grid-cell editing',
 }: {
   initial: unknown
   onCommit: (value: unknown) => void
   onCancel: () => void
+  /** When given, Tab / Shift+Tab commits and then calls this (`back` = Shift) so the caller
+   *  can open the neighbouring cell. */
+  onTab?: (back: boolean) => void
   className?: string
 }): JSX.Element {
   const [text, setText] = useState(initial === null || initial === undefined ? '' : cellText(initial))
@@ -31,7 +35,11 @@ export default function EditingCell({
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit(text)
-          else if (e.key === 'Escape') {
+          else if (e.key === 'Tab' && onTab) {
+            e.preventDefault()
+            commit(text)
+            onTab(e.shiftKey)
+          } else if (e.key === 'Escape') {
             done.current = true // suppress the blur-commit that the unmount triggers
             onCancel()
           }

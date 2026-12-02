@@ -85,6 +85,25 @@ const ICONS = {
       <circle cx="11" cy="11" r="7" />
       <path d="m20 20-4.2-4.2" />
     </>
+  ),
+  filter: <path d="M3 5h18l-7 8.5V19l-4 2v-7.5z" />,
+  copy: (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </>
+  ),
+  trash: (
+    <>
+      <path d="M4 7h16M10 11v6M14 11v6" />
+      <path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+    </>
+  ),
+  info: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v6M12 7.5v.01" />
+    </>
   )
 } as const
 

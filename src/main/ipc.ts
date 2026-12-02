@@ -514,14 +514,14 @@ export function registerIpcHandlers(): void {
   app.on('browser-window-blur', () => telescopeTail.pauseAll())
   app.on('browser-window-focus', () => telescopeTail.resumeAll())
 
-  handle('edits.apply', async ({ connectionId, table, rows }) => {
+  handle('edits.apply', async ({ connectionId, table, rows, inserts, deletes }) => {
     const { db, secrets } = store()
     const c = conns.getConnection(db, connectionId)
     if (!c) throw new Error(`Connection not found: ${connectionId}`)
     if (c.readOnly) throw new Error('Connection is read-only: edits are blocked')
     const driver = drivers.get(c.type)
     await connectStored(driver, c, secrets)
-    return ok(await driver.applyEdits(c.id, { table, rows }, { readOnly: c.readOnly }))
+    return ok(await driver.applyEdits(c.id, { table, rows, inserts, deletes }, { readOnly: c.readOnly }))
   })
 
   // navigator.clipboard is permission-gated in the sandboxed renderer; route via main.

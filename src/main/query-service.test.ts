@@ -35,7 +35,7 @@ function fakeDriver(calls: string[], queryIds?: string[]): DatabaseDriver {
       return fakeResult
     },
     cancel: async () => {},
-    applyEdits: async () => ({ updated: 0 }),
+    applyEdits: async () => ({ updated: 0, inserted: 0, deleted: 0 }),
     listDatabases: async () => [],
     listObjects: async () => [],
     describeObject: async () => [],

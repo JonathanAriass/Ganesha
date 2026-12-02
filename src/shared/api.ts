@@ -73,11 +73,9 @@ export interface DbClientApi {
     onNewEntries(cb: (e: TelescopeNewEntriesEvent) => void): () => void
   }
   edits: {
-    apply(req: {
-      connectionId: string
-      table: { schema: string | null; name: string }
-      rows: import('./query').RowEdit[]
-    }): Promise<IpcResult<'edits.apply'>>
+    apply(
+      req: { connectionId: string; table: { schema: string | null; name: string } } & import('./query').TableChanges
+    ): Promise<IpcResult<'edits.apply'>>
   }
   clipboard: {
     copy(text: string): Promise<IpcResult<'clipboard.copy'>>

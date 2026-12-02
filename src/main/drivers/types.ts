@@ -1,6 +1,6 @@
 import type { ConnectionType } from '../../shared/domain'
 import type { MongoCommand } from './mongo/command'
-import type { ColumnMeta, QueryResult, EditableResult, RowEdit } from '../../shared/query'
+import type { ColumnMeta, QueryResult, EditableResult, RowEdit, TableChanges } from '../../shared/query'
 import type {
   DbObject, ObjectRef, ColumnInfo, Relationship,
   TableInfo, ColumnDetail, IndexInfo, ForeignKeyInfo, ConstraintInfo, TableSize
@@ -9,10 +9,16 @@ export type { ColumnMeta, QueryResult, EditableResult, RowEdit }
 export type { DbObject, ObjectRef, ColumnInfo, Relationship }
 export type { TableInfo, ColumnDetail, IndexInfo, ForeignKeyInfo, ConstraintInfo, TableSize }
 
-/** A batch of row edits against one table, sent from the renderer to a driver. */
-export interface TableEdits {
+/** A batch of changes against one table, sent from the renderer to a driver. */
+export interface TableEdits extends TableChanges {
   table: { schema: string | null; name: string }
-  rows: RowEdit[]
+}
+
+/** How many rows a committed batch changed, added and removed. */
+export interface AppliedEdits {
+  updated: number
+  inserted: number
+  deleted: number
 }
 
 /** Everything a driver needs to open a connection. Password is resolved by main from the secret store. */
@@ -60,9 +66,10 @@ export interface DatabaseDriver {
   runQuery(id: string, request: QueryRequest, opts: RunOptions): Promise<QueryResult>
   /** Best-effort cancellation of an in-flight query by its RunOptions.queryId. */
   cancel(id: string, queryId: string): Promise<void>
-  /** Apply staged cell edits to one table in a single transaction. Each row's UPDATE
-   *  must affect exactly one row or the whole batch rolls back. Refuses when readOnly. */
-  applyEdits(id: string, edits: TableEdits, opts: { readOnly: boolean }): Promise<{ updated: number }>
+  /** Apply staged changes to one table in a single transaction: row deletes, then cell
+   *  edits, then new rows. Each DELETE/UPDATE must affect exactly one row or the whole
+   *  batch rolls back (Mongo has no transaction — see its driver). Refuses when readOnly. */
+  applyEdits(id: string, edits: TableEdits, opts: { readOnly: boolean }): Promise<AppliedEdits>
   /** List the databases (MySQL) / schemas (Postgres) / databases (Mongo) the
    *  connection can see — names only, for autocomplete. System ones are excluded. */
   listDatabases(id: string): Promise<string[]>

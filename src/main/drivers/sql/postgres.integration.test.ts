@@ -136,6 +136,28 @@ describe('PostgresDriver (integration, requires Docker)', () => {
     expect(after.rows).toEqual([['b']]) // first update rolled back
   })
 
+  it('applyEdits deletes, updates and inserts rows in one transaction', async () => {
+    const run = (sql: string, q: string) => driver.runQuery(id, { kind: 'sql', sql }, { maxRows: 100, queryId: q, readOnly: false })
+    await run("CREATE TABLE t_rows (id SERIAL PRIMARY KEY, name TEXT DEFAULT 'anon', meta JSONB)", 'r0')
+    await run("INSERT INTO t_rows (name) VALUES ('a'),('b'),('c')", 'r1')
+    const table = { schema: 'public', name: 't_rows' }
+    const r = await driver.applyEdits(id, {
+      table,
+      deletes: [{ id: 2 }],
+      rows: [{ key: { id: 1 }, set: { name: 'A' } }],
+      inserts: [{}, { name: 'copy', meta: { k: [1, 2] } }]
+    }, { readOnly: false })
+    expect(r).toEqual({ updated: 1, inserted: 2, deleted: 1 })
+    const after = await run('SELECT id, name, meta FROM t_rows ORDER BY id', 'r2')
+    expect(after.rows).toEqual([[1, 'A', null], [3, 'c', null], [4, 'anon', null], [5, 'copy', { k: [1, 2] }]])
+    // A delete that matches nothing rolls the whole batch back, the insert included.
+    await expect(
+      driver.applyEdits(id, { table, rows: [], deletes: [{ id: 999 }], inserts: [{ name: 'never' }] }, { readOnly: false })
+    ).rejects.toThrow(/expected exactly one/i)
+    const still = await run('SELECT count(*)::int FROM t_rows', 'r3')
+    expect(still.rows).toEqual([[4]])
+  })
+
   it('applyEdits refuses on a read-only request', async () => {
     await expect(
       driver.applyEdits(id, { table: { schema: 'public', name: 't_edit' }, rows: [{ key: { id: 1 }, set: { name: 'z' } }] }, { readOnly: true })

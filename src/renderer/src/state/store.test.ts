@@ -357,7 +357,7 @@ describe('hydrateTabs', () => {
       epoch: 0, runOnOpen: false, running: false, queryId: null,
       result: null, resultQueryId: null, lastRunText: null, hasMore: false, loadingMore: false,
       filter: '', filterMode: { caseSensitive: false, wholeWord: false, regex: false }, columnFilters: {}, filterView: null,
-      error: null, scriptRun: null, edits: {}, editError: null, cancelError: null
+      error: null, scriptRun: null, edits: {}, newRows: [], deletedRows: [], editError: null, cancelError: null
     })
     expect(s.activeTabId).toBe('b')
   })
@@ -587,10 +587,76 @@ describe('staged cell edits', () => {
     })
     s().setCellEdit(tab().id, editKey(0, 'name'), 'NEW')
     await s().commitEdits(tab().id)
-    expect(apply).toHaveBeenCalledWith({ connectionId: 'c1', table: { schema: null, name: 't' }, rows: [{ key: { id: 1 }, set: { name: 'NEW' } }] })
+    expect(apply).toHaveBeenCalledWith({ connectionId: 'c1', table: { schema: null, name: 't' }, rows: [{ key: { id: 1 }, set: { name: 'NEW' } }], inserts: [], deletes: [] })
     expect(tab().result!.rows[0][1]).toBe('NEW') // adopted
     expect(tab().edits).toEqual({}) // cleared
     expect(tab().editError).toBeNull()
+  })
+
+  const twoRows = {
+    columns: [{ name: 'id', dataType: null }, { name: 'name', dataType: null }],
+    rows: [[1, 'a'], [2, 'b']], rowCount: 2, durationMs: 1, truncated: false, documents: null,
+    editable: { table: { schema: null, name: 't' }, keyColumns: ['id'], columnSources: ['id', 'name'] }
+  }
+
+  it('stages new rows, their values, and row deletions; discard drops them all', () => {
+    s().finishRun(tab().id, { result: twoRows })
+    const [a, b] = s().addNewRows(tab().id, [{}, { name: 'copy' }])
+    expect(a).not.toBe(b)
+    s().setNewRowValue(tab().id, a, 'name', 'x')
+    s().setNewRowValue(tab().id, a, 'id', '9')
+    s().resetNewRowValue(tab().id, a, 'id')
+    expect(tab().newRows.map((r) => r.values)).toEqual([{ name: 'x' }, { name: 'copy' }])
+    s().removeNewRows(tab().id, [b])
+    expect(tab().newRows).toHaveLength(1)
+    s().setRowsDeleted(tab().id, [1, 0], true)
+    s().setRowsDeleted(tab().id, [0], true) // already there: not doubled
+    expect(tab().deletedRows).toEqual([0, 1])
+    s().setRowsDeleted(tab().id, [0], false)
+    expect(tab().deletedRows).toEqual([1])
+    s().discardEdits(tab().id)
+    expect(tab().newRows).toEqual([])
+    expect(tab().deletedRows).toEqual([])
+  })
+
+  it('commitEdits sends inserts and deletes, skips cell edits on deleted rows, and clears the stage', async () => {
+    const apply = vi.fn().mockResolvedValue({ ok: true, data: { updated: 1, inserted: 1, deleted: 1 } })
+    stubApply(apply)
+    s().finishRun(tab().id, { result: twoRows })
+    s().setCellEdit(tab().id, editKey(0, 'name'), 'A2')
+    s().setCellEdit(tab().id, editKey(1, 'name'), 'B2') // row 1 is deleted below: this is dropped
+    s().setRowsDeleted(tab().id, [1], true)
+    s().addNewRows(tab().id, [{ name: 'new' }])
+    await s().commitEdits(tab().id)
+    expect(apply).toHaveBeenCalledWith({
+      connectionId: 'c1', table: { schema: null, name: 't' },
+      rows: [{ key: { id: 1 }, set: { name: 'A2' } }],
+      inserts: [{ name: 'new' }],
+      deletes: [{ id: 2 }]
+    })
+    expect(tab().edits).toEqual({})
+    expect(tab().newRows).toEqual([])
+    expect(tab().deletedRows).toEqual([])
+  })
+
+  it('a cell edit that writes immediately waits while rows are staged', async () => {
+    const apply = vi.fn().mockResolvedValue({ ok: true, data: { updated: 1, inserted: 0, deleted: 0 } })
+    stubApply(apply)
+    s().finishRun(tab().id, { result: twoRows })
+    s().addNewRows(tab().id, [{}])
+    s().setCellEdit(tab().id, editKey(0, 'name'), 'A2')
+    await s().commitEdits(tab().id, { auto: true })
+    expect(apply).not.toHaveBeenCalled()
+    expect(tab().edits).toEqual({ [editKey(0, 'name')]: 'A2' })
+  })
+
+  it('a new run clears staged rows', () => {
+    s().finishRun(tab().id, { result: twoRows })
+    s().addNewRows(tab().id, [{}])
+    s().setRowsDeleted(tab().id, [0], true)
+    s().startRun(tab().id, 'q2', 'select 1')
+    expect(tab().newRows).toEqual([])
+    expect(tab().deletedRows).toEqual([])
   })
 
   it('commitEdits is a no-op (no api call) when nothing is staged', async () => {
@@ -802,7 +868,7 @@ describe('split views — reorderTab (drag-and-drop)', () => {
     id, connectionId, title: id, pane, text: '', epoch: 0, runOnOpen: false, running: false,
     queryId: null, result: null, resultQueryId: null, lastRunText: null, hasMore: false, loadingMore: false,
     filter: '', filterMode: { caseSensitive: false, wholeWord: false, regex: false }, columnFilters: {}, filterView: null,
-    error: null, scriptRun: null, edits: {}, editError: null, cancelError: null,
+    error: null, scriptRun: null, edits: {}, newRows: [], deletedRows: [], editError: null, cancelError: null,
   })
 
   it('reorders within a pane and keeps the tab active', () => {

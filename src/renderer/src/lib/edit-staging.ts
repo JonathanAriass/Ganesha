@@ -66,6 +66,58 @@ export function buildRowEdits(
   return [...byRow.values()]
 }
 
+/** A row staged for insertion. `values` holds only the columns the user has set (by source
+ *  column name); the rest are left to the table's defaults. */
+export interface NewRow {
+  id: number
+  values: Record<string, unknown>
+}
+
+/** The key (WHERE) of one result row, read from its key cells. */
+export function rowKey(row: unknown[], editable: EditableResult): Record<string, unknown> {
+  const key: Record<string, unknown> = {}
+  for (const kc of editable.keyColumns) key[kc] = row[editable.columnSources.indexOf(kc)]
+  return key
+}
+
+/** Keys of the rows staged for deletion (indexes with no loaded row are skipped). */
+export function buildRowDeletes(deleted: number[], rows: unknown[][], editable: EditableResult): Record<string, unknown>[] {
+  return deleted.filter((i) => rows[i]).map((i) => rowKey(rows[i], editable))
+}
+
+/** The values a copy of this row starts with: every real column except the key, which the
+ *  database assigns (or the user fills in). A Mongo document is copied whole, so fields the
+ *  table view doesn't show a column for travel with it. */
+export function duplicateValues(
+  row: unknown[],
+  document: Record<string, unknown> | undefined,
+  editable: EditableResult
+): Record<string, unknown> {
+  const values: Record<string, unknown> = {}
+  if (document) {
+    for (const [k, v] of Object.entries(document)) if (!editable.keyColumns.includes(k)) values[k] = v
+    return values
+  }
+  editable.columnSources.forEach((src, i) => {
+    if (src === null || editable.keyColumns.includes(src) || row[i] === undefined) return
+    values[src] = row[i]
+  })
+  return values
+}
+
+/** Drop staged cell edits that belong to rows staged for deletion — the delete wins. */
+export function editsOutsideRows(dirty: Record<string, unknown>, deleted: number[]): Record<string, unknown> {
+  if (deleted.length === 0) return dirty
+  const gone = new Set(deleted)
+  return Object.fromEntries(Object.entries(dirty).filter(([k]) => !gone.has(parseEditKey(k).rowIndex)))
+}
+
+/** How many separate changes are staged: edited cells (outside deleted rows), new rows and
+ *  deleted rows. */
+export function pendingChangeCount(dirty: Record<string, unknown>, newRows: NewRow[], deleted: number[]): number {
+  return Object.keys(editsOutsideRows(dirty, deleted)).length + newRows.length + deleted.length
+}
+
 /** A single staged change, for the commit-confirmation review list. */
 export interface EditChange {
   /** Display name of the edited table (schema-qualified when there's a schema). */

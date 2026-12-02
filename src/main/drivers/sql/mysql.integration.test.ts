@@ -129,6 +129,27 @@ describe('MySqlDriver (integration, requires Docker)', () => {
     expect(after.rows).toEqual([['b']])
   })
 
+  it('applyEdits deletes, updates and inserts rows in one transaction', async () => {
+    const run = (sql: string, q: string) => driver.runQuery(id, { kind: 'sql', sql }, { maxRows: 100, queryId: q, readOnly: false })
+    await run("CREATE TABLE t_rows (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) DEFAULT 'anon', meta JSON)", 'mr0')
+    await run("INSERT INTO t_rows (name) VALUES ('a'),('b'),('c')", 'mr1')
+    const table = { schema: container.getDatabase(), name: 't_rows' }
+    const r = await driver.applyEdits(id, {
+      table,
+      deletes: [{ id: 2 }],
+      rows: [{ key: { id: 1 }, set: { name: 'A' } }],
+      inserts: [{}, { name: 'copy', meta: { k: [1, 2] } }]
+    }, { readOnly: false })
+    expect(r).toEqual({ updated: 1, inserted: 2, deleted: 1 })
+    const after = await run('SELECT id, name, JSON_EXTRACT(meta, "$.k[1]") FROM t_rows ORDER BY id', 'mr2')
+    expect(after.rows.map((x) => [x[0], x[1], x[2] === null ? null : Number(x[2])])).toEqual([[1, 'A', null], [3, 'c', null], [4, 'anon', null], [5, 'copy', 2]])
+    await expect(
+      driver.applyEdits(id, { table, rows: [], deletes: [{ id: 999 }], inserts: [{ name: 'never' }] }, { readOnly: false })
+    ).rejects.toThrow(/expected exactly one/i)
+    const still = await run('SELECT COUNT(*) FROM t_rows', 'mr3')
+    expect(Number(still.rows[0][0])).toBe(4)
+  })
+
   it('applyEdits refuses on read-only', async () => {
     await expect(
       driver.applyEdits(id, { table: { schema: container.getDatabase(), name: 't_edit' }, rows: [{ key: { id: 1 }, set: { name: 'z' } }] }, { readOnly: true })
