@@ -62,14 +62,17 @@ export function sqlPlainSuggestions(objects: DbObject[]): Suggestion[] {
 // captures those while still excluding a bare number — so a decimal literal (`1.`)
 // is never mistaken for a qualifier.
 const SQL_IDENT = String.raw`[0-9]*[A-Za-z_$][\w$]*`
-const SQL_DOT_QUALIFIER = new RegExp(String.raw`(${SQL_IDENT})\.\w*$`)
+// A name as written in a query: bare, or quoted the MySQL (`name`) or standard ("name") way.
+// The query written when a table is opened quotes it, so both forms must be understood.
+const SQL_NAME = String.raw`(?:\`[^\`\n]+\`|"[^"\n]+"|${SQL_IDENT})`
+const unquote = (name: string): string => (/^[`"]/.test(name) ? name.slice(1, -1) : name)
+const SQL_DOT_QUALIFIER = new RegExp(String.raw`(${SQL_NAME})\.\w*$`)
 
 /** "… u." / "… u.na" → "u"; null when the cursor is not right after `ident.`.
- *  Quoted identifiers ("Users".) are not recognized — unquoted-lowercase is the
- *  overwhelmingly common case in a query scratchpad. */
+ *  A quoted name ("Users". or `02_users`.) gives the name without its quotes. */
 export function sqlDotQualifier(textBeforeCursor: string): string | null {
   const m = SQL_DOT_QUALIFIER.exec(textBeforeCursor)
-  return m ? m[1] : null
+  return m ? unquote(m[1]) : null
 }
 
 interface TableBinding {
@@ -87,7 +90,7 @@ const NOT_ALIAS = [
 // a consumed `join` would make matchAll resume past it and drop the next table
 // (`from users join orders o` would lose orders entirely).
 const BINDING_RE = new RegExp(
-  String.raw`\b(?:from|join)\s+(${SQL_IDENT}(?:\.${SQL_IDENT})?)` +
+  String.raw`\b(?:from|join)\s+(${SQL_NAME})(?:\s*\.\s*(${SQL_NAME}))?` +
     String.raw`(?:\s+(?:as\s+)?(?!(?:${NOT_ALIAS.join('|')})\b)(${SQL_IDENT}))?`,
   'gi'
 )
@@ -97,9 +100,10 @@ const BINDING_RE = new RegExp(
 export function sqlTableBindings(fullText: string): TableBinding[] {
   const out: TableBinding[] = []
   for (const m of fullText.matchAll(BINDING_RE)) {
-    const parts = m[1].split('.')
-    const ref: ObjectRef = parts.length === 2 ? { schema: parts[0], name: parts[1] } : { schema: null, name: parts[0] }
-    out.push({ ref, alias: m[2] ?? null })
+    const ref: ObjectRef = m[2] !== undefined
+      ? { schema: unquote(m[1]), name: unquote(m[2]) }
+      : { schema: null, name: unquote(m[1]) }
+    out.push({ ref, alias: m[3] ?? null })
   }
   return out
 }

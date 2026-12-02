@@ -52,6 +52,11 @@ describe('sqlDotQualifier', () => {
     expect(sqlDotQualifier('select * from users u where u.')).toBe('u')
   })
 
+  it('reads a quoted name without its quotes', () => {
+    expect(sqlDotQualifier('select `02_users`.')).toBe('02_users')
+    expect(sqlDotQualifier('select "Users".na')).toBe('Users')
+  })
+
   it('captures through a partial word after the dot', () => {
     expect(sqlDotQualifier('select u.na')).toBe('u')
   })
@@ -96,6 +101,19 @@ describe('sqlTableBindings', () => {
   it('binds every table in an unaliased join chain', () => {
     const b = sqlTableBindings('select * from a join b join c')
     expect(b.map((x) => x.ref.name)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('binds quoted names, as in the query written when a table is opened', () => {
+    expect(sqlTableBindings('SELECT * FROM `02_users` where email like 1')).toEqual([
+      { ref: { schema: null, name: '02_users' }, alias: null }
+    ])
+    expect(sqlTableBindings('SELECT * FROM "public"."users" u WHERE ')).toEqual([
+      { ref: { schema: 'public', name: 'users' }, alias: 'u' }
+    ])
+    expect(sqlTableBindings('select * from `shop`.`order items` oi join "Users" on 1')).toEqual([
+      { ref: { schema: 'shop', name: 'order items' }, alias: 'oi' },
+      { ref: { schema: null, name: 'Users' }, alias: null }
+    ])
   })
 
   it('binds a table whose name starts with a digit (MySQL `43_settings`)', () => {
