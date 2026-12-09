@@ -5,6 +5,7 @@ import { useConnections, useGroups, useCreateGroup, useConnectionActions } from 
 import { groupSections, sidebarRows } from '../lib/connection-groups'
 import { loadCollapsedGroups, saveCollapsedGroups } from '../lib/shell-prefs'
 import { startImport } from '../lib/transfer-actions'
+import { connectionHostText } from '../lib/connection-display'
 import EnvTag from './EnvTag'
 import { Icon } from './icons'
 import ScrollArrows from './ScrollArrows'
@@ -103,6 +104,9 @@ export default function SidebarConnections({ home, collapse }: { home: ReactNode
       <span className="conn-dot" style={{ background: c.color }} aria-hidden="true" />
       <span className="sidebar-name" title={c.name}>
         {c.name}
+      </span>
+      <span className="sidebar-port" title={connectionHostText(c)}>
+        :{c.port}
       </span>
       <EnvTag connection={c} />
       {c.readOnly && (
