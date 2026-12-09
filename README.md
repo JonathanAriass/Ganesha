@@ -4,13 +4,13 @@
 
 # Ganesha
 
-**A modern, fast, cross-platform database client — one window for PostgreSQL, MySQL, MariaDB and MongoDB.**
+**A modern, fast database client — one window for PostgreSQL, MySQL, MariaDB and MongoDB.**
 
 Monaco-powered query tabs, a virtualized results grid, in-place editing, an on-device AI assistant, and a ⌘K palette — without the heft of a classic Java client.
 
 [![CI](https://github.com/JonathanAriass/Ganesha/actions/workflows/ci.yml/badge.svg)](https://github.com/JonathanAriass/Ganesha/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
+![Platform](https://img.shields.io/badge/platform-macOS%20(Apple%20Silicon)-lightgrey)
 <br/>
 ![Electron](https://img.shields.io/badge/Electron-2B2E3A?logo=electron&logoColor=9FEAF9)
 ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB)
@@ -116,15 +116,9 @@ Update later with `brew upgrade --cask ganesha`; the app shows a banner when a n
 
 ### Direct download
 
-Download the latest build for your platform from the [**Releases**](https://github.com/JonathanAriass/Ganesha/releases) page:
+Download `Ganesha-<version>-arm64.zip` from the [**Releases**](https://github.com/JonathanAriass/Ganesha/releases/latest) page, unzip it and drag `Ganesha.app` to Applications.
 
-| Platform | Artifact |
-|---|---|
-| macOS (Apple Silicon) | `.zip` (unzip → drag `Ganesha.app` to Applications) |
-| Windows | `.exe` (NSIS installer) |
-| Linux | `.AppImage` / `.deb` |
-
-> **Heads up:** only the macOS build is exercised regularly. The Windows and Linux targets are configured but largely untested — [build from source](#build-from-source) if you hit trouble, and reports/PRs are welcome.
+> **macOS on Apple Silicon only.** Releases ship that one build — there is no Windows, Linux or Intel Mac download. Packaging targets for Windows and Linux exist (`npm run package:win`, `npm run package:linux`) but are untested; [build from source](#build-from-source) to try them. Reports and PRs are welcome.
 
 ## Build from source
 
@@ -151,8 +145,8 @@ CI (GitHub Actions) runs typecheck + lint + unit tests on every push.
 
 ```bash
 npm run package:mac    # zip in dist/
-npm run package:win    # nsis
-npm run package:linux  # AppImage + deb
+npm run package:win    # nsis (untested)
+npm run package:linux  # AppImage + deb (untested)
 ```
 
 ## Architecture
