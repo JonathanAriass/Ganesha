@@ -46,7 +46,7 @@ Ganesha is a desktop client for the four databases people actually reach for, bu
 - **SSH tunnels** — reach a database through one or more SSH hops (a jump-server chain, e.g. bastion → private host), configured per connection. Each hop authenticates with a private key (+ optional passphrase) or a password; those secrets are keychain-encrypted and write-only too. The tunnel is opened in the main process and the drivers connect through it unchanged.
 - **Export & import** — move your setup to another machine or hand your connections to teammates: **Export…** on the dashboard writes the connections you pick (with their groups and subgroups) to a `.ganesha-connections` file, and **Import…** adds them to another install. Passwords and SSH secrets stay out of the file unless you opt in, in which case they're encrypted with a passphrase you choose (AES-256-GCM, scrypt-derived key) — share the passphrase separately. Importing never changes what you already have: connections you already have are skipped and groups are matched by name. Saved queries, history and SSM tunnels aren't included.
 - **Import from MongoDB Compass and DBeaver** — the same **Import…** button also reads a Compass connections export (with its passwords, whether in the clear or protected by the export passphrase) and DBeaver's `data-sources.json` (found in the project's `.dbeaver` folder; user names, passwords and SSH tunnels with jump servers come from the `credentials-config.json` next to it, DBeaver folders become groups). You choose whether passwords come along; they go into the encrypted store. Entries Ganesha can't open (other engines, `mongodb+srv` addresses) are listed and left out, and a DBeaver project protected by a master password imports without credentials. When DBeaver or Compass is installed on the machine, **Import…** lists them and reads their saved connections directly, with no file to look for; on macOS the passwords saved in Compass can come along too: they are protected by a key in the keychain, so macOS asks for your permission when you import them (on Windows and Linux they are left behind). Imported connections go into a group named after the tool and keep a tag saying where they came from.
-- **Connection sidebar** — every open connection is one click away, no dashboard or dropdown: the sidebar's top zone lists your connections grouped as on the dashboard, and the explorer below follows the active one. ⌘B collapses the sidebar to a single badge per open connection (initials with the connection's colour bar; its accessible name carries the environment and read-only state).
+- **Connection sidebar** — every open connection is one click away, no dashboard or dropdown: the sidebar's top zone lists your connections grouped as on the dashboard, and the explorer below follows the active one. ⌘B collapses the sidebar to a single badge per open connection (initials with the connection's colour bar; its accessible name carries the environment and read-only state). Each row shows the connection's port after its name (type, host and port on hover), so connections that share a host are easy to tell apart.
 - **Environment label** — give a connection an optional free-text environment (up to 12 characters; suggestions PROD / STG / DEV / LOCAL). It shows as a tag in the sidebar, the environment bar and the dashboard, always as text rather than colour alone, and travels with export/import.
 - **Read-only enforcement, twice** — on connections marked read-only, SQL is statement-guarded (writes/DDL rejected, including `SELECT INTO`) *and* runs inside a server-side `READ ONLY` transaction; Mongo commands pass an allow-list that also blocks `$out`/`$merge` aggregations.
 
@@ -63,21 +63,23 @@ Ganesha is a desktop client for the four databases people actually reach for, bu
 
 ### Results
 
-- **Virtualized grid** — TanStack Table + Virtual handles large result sets with instant client-side filtering, a collapsible JSON document view for Mongo (virtualized too: only the documents in view are rendered, and more load as you scroll), and CSV/JSON export that respects the active filter. Resize columns by dragging a header's edge, or double-click it to auto-fit.
+- **Virtualized grid** — TanStack Table + Virtual handles large result sets, with a collapsible JSON document view for Mongo (virtualized too: only the documents in view are rendered, and more load as you scroll), and CSV/JSON export that respects the active filter. Resize columns by dragging a header's edge, or double-click it to auto-fit. More rows load as you scroll.
+- **Filter the whole result** — the filter box in the results toolbar searches every row of the result, not only the loaded ones: plain terms, `OR`, `-term` to exclude, `"quoted phrases"`, and column constraints (`status:paid`, `total>100`, with `=` `!=` `>` `<` `>=` `<=`). Toggles for match case, whole word and regular expression, an optional per-column filter row, highlighted matches and next/previous navigation.
 - **Honest numbers** — when Mongo can't know the true total, the label says "showing first N (more available)" instead of inventing one. BIGINT/DECIMAL/Mongo Int64 values beyond JavaScript's safe range arrive as exact strings instead of silently rounding, and an explicit `{"$numberLong": "…"}` reaches the server as a true int64 — exact in both directions.
 - **Row inspector** — click a row for every field at full value (JSON pretty-printed, copy keeps the original bytes), with copy-row and prev/next that follow the current sort/filter.
 - **Edit in place** — double-click a cell to edit when the result maps to a single table with a primary key. Changed cells highlight as pending; **↺** reverts one cell. A per-connection *"require explicit commit"* switch stages edits until you confirm them in a review dialog (row, column, old→new) — the write runs as one transaction where each row must match exactly one row or the whole batch rolls back. Works across all four engines, including **nested Mongo values** in the JSON document view (`address.city`, `tags.0`), committed as a `$set` on that field path. Edits never build SQL in the renderer — drivers send parameterized statements.
+- **Add, duplicate and delete rows** — in the table view of an editable result, a row-number gutter selects rows (Shift for a range, ⌘/Ctrl to add one). **+ Row** adds an empty row whose untouched cells are left to the table's defaults; **Duplicate** (⌘D) copies the selected rows without their primary key (in Mongo, the whole document without `_id`); **Delete** (⌫) strikes rows through and the same button restores them. Row changes always wait for the reviewed commit, which lists rows to delete, values to change and rows to add — one transaction on PostgreSQL, MySQL and MariaDB — and the query re-runs afterwards.
 - **Cancel & history** — long queries can be killed mid-flight (`pg_cancel_backend` / `KILL QUERY` / Mongo `killOp`). Every run is recorded (success or failure) and can be loaded back into a tab with one click.
 
 ### Assist
 
-- **Local AI assistant** — a built-in chat, in the right dock beside the Tunnels tab, powered by a GGUF model you download and run entirely on your machine (`node-llama-cpp`, no data leaves the app). It's grounded with the active connection's schema, so it recommends queries against your real tables; one click drops a suggestion into a new query tab. Manage models in-app (curated picks or any Hugging Face `hf:` URI); conversations are saved per connection. The inference engine runs in a **separate, crash-isolated process** — a native model/inference fault can never take down the app — and its ~2 MB native binaries are **downloaded on first use** rather than shipped inside the app (which also keeps macOS Gatekeeper/XProtect from flagging the unsigned bundle).
+- **Local AI assistant** — a built-in chat, in the right dock beside the Tunnels tab, powered by a GGUF model you download and run entirely on your machine (`node-llama-cpp`, no data leaves the app). It's grounded with the active connection's schema, so it recommends queries against your real tables; one click drops a suggestion into a new query tab. Manage models in-app (curated picks or any Hugging Face `hf:` URI); conversations are saved per connection. The inference engine runs in a **separate, crash-isolated process** — a native model/inference fault can never take down the app — and its ~2 MB native binaries are **downloaded on first use** rather than shipped inside the app (which keeps the distributed bundle lean and lets it stay signed and notarized).
 - **Linked-repo context** *(optional)* — point a connection at a local code repo and the assistant pulls the relevant files (ORM models, migrations, entities) into its context for the tables you're asking about, so suggestions match your app's real relationships and conventions — not just the bare schema. Retrieval is question-driven (it matches your message and the open query against the connection's known tables), bounded, and local; a small **📎 context** line shows exactly which files were read. PHP/Laravel naming is tuned (`users` ↔ `User.php` ↔ `…_create_users_table.php`), with a generic fallback.
 
 ### Comfort
 
 - **⌘K palette** — fuzzy-jump to connections, tables/collections, saved queries and actions (cmdk).
-- **Settings** — Midnight ⇄ Light theme (flash-free on launch), a **Comfortable / Compact** density (comfortable by default), a **default row limit** (100) for the query written when you open a table or collection — `LIMIT` in SQL, `.limit()` in MongoDB — and a relocatable data directory (your data is copied, never lost).
+- **Settings** — a theme picker (Midnight, Light and eight more built-in themes; flash-free on launch), a **Comfortable / Compact** density (comfortable by default), a **default row limit** (100) for the query written when you open a table or collection — `LIMIT` in SQL, `.limit()` in MongoDB — and a relocatable data directory (your data is copied, never lost).
 
 ## Keyboard shortcuts
 
@@ -89,10 +91,12 @@ Ganesha is a desktop client for the four databases people actually reach for, bu
 | ⌘W / Ctrl+W | Close tab |
 | ⇧⌘W | Close window |
 | ⌘, / Ctrl+, | Settings |
-| ⌘S / Ctrl+S | Save query as snippet |
+| ⌘S / Ctrl+S | Review and commit pending changes |
 | ⌘↵ in editor | Run selection → statement at cursor → whole tab |
 | ⇧⌘↵ in editor | Run all statements |
 | Esc | Close overlay |
+| ⌘D / Ctrl+D in the grid | Duplicate the selected rows |
+| ⌫ / Delete in the grid | Mark the selected rows for deletion |
 
 ## Install
 
@@ -106,15 +110,9 @@ brew install --cask ganesha
 
 On Homebrew older than 6.0 the `brew trust` line doesn't exist and isn't needed — `brew install --cask jonathanariass/tap/ganesha` works on its own.
 
-Ganesha isn't signed or notarized by Apple yet, so macOS quarantines it and — on Apple Silicon — may report it as **"Ganesha is damaged and can't be opened"** (_"está dañado"_). That's expected. The cask tries to clear the quarantine flag on install; if macOS still blocks it, run this once and reopen:
+The macOS build is **signed and notarized by Apple**, so it opens with no security warning. The cask also puts a `ganesha` command on your PATH that opens the app from a terminal.
 
-```sh
-xattr -dr com.apple.quarantine "/Applications/Ganesha.app"
-```
-
-> The right-click → **Open** trick does _not_ clear the "damaged" variant on Apple Silicon — only the command above does. (Proper signing + notarization, which removes this entirely, is staged for when an Apple Developer account is available.)
-
-Update later with `brew upgrade --cask ganesha`. The cask serves the right build for Apple Silicon or Intel automatically.
+Update later with `brew upgrade --cask ganesha`; the app shows a banner when a new version is out. The build is for Apple Silicon — on an Intel Mac, [build from source](#build-from-source).
 
 ### Direct download
 
@@ -143,8 +141,8 @@ npm run dev        # launch the app with hot reload
 
 ```bash
 npm run typecheck && npm run lint
-npm test                  # 1014 unit tests (Vitest, Node ABI)
-npm run test:integration  # 47 tests vs real Postgres/MySQL/Mongo + an SSH tunnel (testcontainers, needs Docker)
+npm test                  # 1032 unit tests (Vitest, Node ABI)
+npm run test:integration  # 50 tests vs real Postgres/MySQL/Mongo + an SSH tunnel (testcontainers, needs Docker)
 ```
 
 CI (GitHub Actions) runs typecheck + lint + unit tests on every push.
@@ -152,7 +150,7 @@ CI (GitHub Actions) runs typecheck + lint + unit tests on every push.
 ### Packaging
 
 ```bash
-npm run package:mac    # dmg in dist/
+npm run package:mac    # zip in dist/
 npm run package:win    # nsis
 npm run package:linux  # AppImage + deb
 ```
